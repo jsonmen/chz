@@ -6,3 +6,5 @@ edition = "2024"
 [dependencies]
 clap = { version = "4.5.58", features = ["derive"] }
 tokio = { version = "1.49.0", features = ["full"] }
+chryzantema-sdk = {path = "../../crates/chryzantema-sdk"}
+anyhow = "1.0.101"
