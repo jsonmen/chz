@@ -33,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
                     Types::Message(response) => {
                         println!("{}", response)
                     },
+                    Types::ErrorMessage(e) => {eprintln!("{}", e)}
                 }
             }
         }
