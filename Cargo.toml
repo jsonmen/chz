@@ -9,6 +9,7 @@ tokio = { version = "1.49.0", features = ["full"] }
 chryzantema-sdk = {path = "../../crates/chryzantema-sdk"}
 
 chryzantema-pm = {path = "../../crates/chryzantema-pm"}
+chryzantema-core = {path = "../../crates/chryzantema-core"}
 anyhow = "1.0.101"
 ratatui = "0.30.0"
 tui-markdown = "0.3.7"
