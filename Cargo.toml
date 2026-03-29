@@ -13,3 +13,4 @@ chryzantema-core = {path = "../../crates/chryzantema-core"}
 anyhow = "1.0.101"
 ratatui = "0.30.0"
 tui-markdown = "0.3.7"
+textwrap = "0.16.2"

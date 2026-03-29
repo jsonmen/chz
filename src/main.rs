@@ -1,49 +1,37 @@
 use chryzantema_pm::{initialize_cli, initialize_system};
 use chryzantema_sdk::{Event, Types, receive_event, send_event};
-use ratatui::backend::TestBackend;
-use ratatui::{prelude::*, widgets::*};
+use ratatui::{prelude::*, crossterm};
 use std::sync::Arc;
 use tokio::net::UnixStream;
 use tokio::sync::Mutex;
+use textwrap::{wrap, Options};
 
 /// Renders Markdown into a virtual Ratatui buffer and prints it to the terminal.
 /// Uses TestBackend to draw frames without taking over the whole screen.
-pub fn print_framed_markdown(md_text: &str) {
-    let width = 80;
-    let md_lines = tui_markdown::from_str(md_text);
+pub fn print_response_box(text: &str) {
+    let margin = 4;
+    let terminal_width = (crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80) - margin) as usize;
+    let inner_width = terminal_width.saturating_sub(margin.into());
 
-    // Calculate dynamic height based on text length
-    let height = (md_text.len() / width as usize) + 5;
+    // 1. Wrap the text to fit the terminal
+    let options = Options::new(inner_width)
+        .break_words(true);
+    let lines = wrap(text.trim(), &options);
 
-    let backend = TestBackend::new(width, height as u16);
-    let mut terminal = Terminal::new(backend).unwrap();
+    // 2. Draw Top Border
+    let top_border = format!("╭{}╮", "─".repeat(inner_width + 2));
+    println!("{}", top_border.green());
 
-    terminal
-        .draw(|f| {
-            let area = f.area();
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::Green))
-                .title(" Response ");
-
-            let paragraph = Paragraph::new(md_lines)
-                .block(block)
-                .wrap(Wrap { trim: true });
-
-            f.render_widget(paragraph, area);
-        })
-        .unwrap();
-
-    // Extract rendered characters from the buffer and print to stdout
-    let buffer = terminal.backend().buffer();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            let cell = &buffer[(x, y)];
-            print!("{}", cell.symbol());
-        }
-        println!();
+    // 3. Print Content Lines
+    for line in lines {
+        // Calculate padding to keep the right border aligned
+        let padding = " ".repeat(inner_width.saturating_sub(line.len()));
+        println!("{} {} {} {}", "│".green(), line, padding, "│".green());
     }
+
+    // 4. Draw Bottom Border
+    let bottom_border = format!("╰{}╯", "─".repeat(inner_width + 2));
+    println!("{}", bottom_border.green());
 }
 
 #[tokio::main]
@@ -110,7 +98,7 @@ async fn handle_socket_communication(event: Event) -> anyhow::Result<()> {
     let response_event = receive_event(&mut reader).await?;
 
     match response_event.payload {
-        Types::Message(response) => print_framed_markdown(&response),
+        Types::Message(response) => print_response_box(&response),
         Types::ErrorMessage(e) => eprintln!("Error from petal: {}", e),
     }
     Ok(())
