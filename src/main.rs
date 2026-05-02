@@ -1,9 +1,9 @@
 use chryzantema_pm::{initialize_cli, initialize_system};
-use chryzantema_sdk::{Event, Types, receive_event, send_event};
-use ratatui::{prelude::*, crossterm};
+use chryzantema_sdk::{EventKind, Types, receive_event, send_event};
+use chryzantema_core::run_server;
 use std::sync::Arc;
+use ratatui::{prelude::*, crossterm};
 use tokio::net::UnixStream;
-use tokio::sync::Mutex;
 use textwrap::{wrap, Options};
 
 /// Renders Markdown into a virtual Ratatui buffer and prints it to the terminal.
@@ -25,7 +25,7 @@ pub fn print_response_box(text: &str) {
     // 3. Print Content Lines
     for line in lines {
         // Calculate padding to keep the right border aligned
-        let padding = " ".repeat(inner_width.saturating_sub(line.len()));
+        let padding = " ".repeat(inner_width.saturating_sub(line.len())-1);
         println!("{} {} {} {}", "│".green(), line, padding, "│".green());
     }
 
@@ -42,52 +42,27 @@ async fn main() -> anyhow::Result<()> {
     let mut cmd = clap::Command::new("chz")
         .version("0.1.0")
         .subcommand_required(true);
-
-    // Register system subcommands
-    cmd = cmd.subcommand(clap::Command::new("serve").about("Start the chryzantema core"));
-
-    // Dynamically add subcommands from registered petals
-    for handler in cm.handlers.values() {
-        cmd = cmd.subcommand(handler.build_command());
-    }
+    cmd = cm.add_subcommands(cmd);
 
     let matches = cmd.get_matches();
 
     match matches.subcommand() {
-        // Start the server core
         Some(("serve", _)) => {
-            let socket_path = "/tmp/chryzantema.sock";
-
-            // Share the petal manager using Arc/Mutex for thread safety
-            let pm = Arc::new(Mutex::new(initialize_system()));
-
-            println!("--- Chryzantema Core Starting ---");
-            chryzantema_core::run_server(socket_path, pm).await?;
+            let pm = initialize_system();
+            run_server("/tmp/chryzantema.sock", Arc::new(pm)).await?;
         }
-
-        // Delegate command handling to the specific petal
         Some((sub_name, sub_matches)) => {
-            let petal = cm
-                .handlers
-                .get(sub_name)
-                .ok_or_else(|| anyhow::anyhow!("Petal '{}' not found", sub_name))?;
-
-            // Convert CLI arguments into a system Event
-            let event = petal
-                .handle_matches(sub_matches)
-                .ok_or_else(|| anyhow::anyhow!("Invalid arguments for petal '{}'", sub_name))?;
-
+            let event = cm.get_petal_event(sub_name, sub_matches)?;
             handle_socket_communication(event).await?;
         }
-
-        _ => unreachable!("Clap ensures a subcommand is present"),
+        None => unreachable!("Clap ensures a subcommand is present"),
     }
 
     Ok(())
 }
 
 /// Manages the connection to the Unix socket and processes the exchange
-async fn handle_socket_communication(event: Event) -> anyhow::Result<()> {
+async fn handle_socket_communication(event: EventKind) -> anyhow::Result<()> {
     let mut stream = UnixStream::connect("/tmp/chryzantema.sock").await?;
     let (mut reader, mut writer) = stream.split();
 
@@ -97,8 +72,9 @@ async fn handle_socket_communication(event: Event) -> anyhow::Result<()> {
     // Wait for and process the response
     let response_event = receive_event(&mut reader).await?;
 
-    match response_event.payload {
+    match response_event.get_payload() {
         Types::Message(response) => print_response_box(&response),
+        Types::ChatMessage{role: _, message} => print_response_box(&message),
         Types::ErrorMessage(e) => eprintln!("Error from petal: {}", e),
     }
     Ok(())
