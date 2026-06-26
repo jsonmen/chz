@@ -1,21 +1,21 @@
-use chryzantema_pm::{initialize_cli, initialize_system};
-use chryzantema_sdk::{EventKind, Types, receive_event, send_event};
 use chryzantema_core::run_server;
+use chryzantema_pm::{initialize_cli, initialize_system};
+use chryzantema_sdk::{Event, Types, receive_event, send_event};
+use ratatui::{crossterm, prelude::*};
 use std::sync::Arc;
-use ratatui::{prelude::*, crossterm};
+use textwrap::{Options, wrap};
 use tokio::net::UnixStream;
-use textwrap::{wrap, Options};
 
 /// Renders Markdown into a virtual Ratatui buffer and prints it to the terminal.
 /// Uses TestBackend to draw frames without taking over the whole screen.
 pub fn print_response_box(text: &str) {
     let margin = 4;
-    let terminal_width = (crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80) - margin) as usize;
+    let terminal_width =
+        (crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80) - margin) as usize;
     let inner_width = terminal_width.saturating_sub(margin.into());
 
     // 1. Wrap the text to fit the terminal
-    let options = Options::new(inner_width)
-        .break_words(true);
+    let options = Options::new(inner_width).break_words(true);
     let lines = wrap(text.trim(), &options);
 
     // 2. Draw Top Border
@@ -25,7 +25,7 @@ pub fn print_response_box(text: &str) {
     // 3. Print Content Lines
     for line in lines {
         // Calculate padding to keep the right border aligned
-        let padding = " ".repeat(inner_width.saturating_sub(line.len())-1);
+        let padding = " ".repeat(inner_width.saturating_sub(line.len()) - 1);
         println!("{} {} {} {}", "│".green(), line, padding, "│".green());
     }
 
@@ -62,7 +62,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Manages the connection to the Unix socket and processes the exchange
-async fn handle_socket_communication(event: EventKind) -> anyhow::Result<()> {
+async fn handle_socket_communication(event: Event) -> anyhow::Result<()> {
     let mut stream = UnixStream::connect("/tmp/chryzantema.sock").await?;
     let (mut reader, mut writer) = stream.split();
 
@@ -72,9 +72,9 @@ async fn handle_socket_communication(event: EventKind) -> anyhow::Result<()> {
     // Wait for and process the response
     let response_event = receive_event(&mut reader).await?;
 
-    match response_event.get_payload() {
+    match response_event.payload {
         Types::Message(response) => print_response_box(&response),
-        Types::ChatMessage{role: _, message} => print_response_box(&message),
+        Types::ChatMessage { role: _, message } => print_response_box(&message),
         Types::ErrorMessage(e) => eprintln!("Error from petal: {}", e),
     }
     Ok(())
