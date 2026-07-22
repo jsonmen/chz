@@ -1,7 +1,8 @@
 mod petals;
 use chryzantema_core::run_server;
 use chryzantema_pm::{initialize_cli, initialize_system};
-use chryzantema_sdk::{Event, Types, receive_event, send_event};
+use chryzantema_proto::{Event, receive_event, send_event};
+use chryzantema_types::Types;
 use ratatui::{crossterm, prelude::*};
 use std::sync::Arc;
 use textwrap::{Options, wrap};

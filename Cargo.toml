@@ -11,7 +11,8 @@ ratatui = "0.30.0"
 tui-markdown = "0.3.7"
 textwrap = "0.16.2"
 
-chryzantema-sdk = {path = "../../crates/chryzantema-sdk"}
+chryzantema-proto = {path = "../../crates/chryzantema-proto"}
+chryzantema-types = {path = "../../crates/chryzantema-types"}
 chryzantema-pm = {path = "../../crates/chryzantema-pm"}
 chryzantema-core = {path = "../../crates/chryzantema-core"}
 
