@@ -74,9 +74,11 @@ async fn handle_socket_communication(event: Event) -> anyhow::Result<()> {
     let response_event = receive_event(&mut reader).await?;
 
     match response_event.payload {
-        Types::Message(response) => print_response_box(&response),
-        Types::ChatMessage { role: _, message } => print_response_box(&message),
+        Types::Trigger => println!("Petal returned trigger"),
+        Types::Message(response) => println!("{}", response),
+        Types::ChatMessage { role: _, message } => println!("{}", message),
         Types::ErrorMessage(e) => eprintln!("Error from petal: {}", e),
+        Types::Custom(response) => println!("{:?}", response),
     }
     Ok(())
 }
