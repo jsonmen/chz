@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap},
 };
 use serde::Deserialize;
 
@@ -71,6 +71,7 @@ pub struct App {
     pub is_loading: bool,
     pub selected_model: Option<String>,
     pub selected_chat: Option<String>,
+    pub scroll_offset: u16,
 }
 
 impl App {
@@ -89,6 +90,7 @@ impl App {
             is_loading: false,
             selected_model: model,
             selected_chat: chat,
+            scroll_offset: 0,
         }
     }
 
@@ -225,6 +227,12 @@ impl App {
                         }
                     }
                 }
+                KeyCode::Up => {
+                    self.scroll_offset = self.scroll_offset.saturating_sub(5);
+                }
+                KeyCode::Down => {
+                    self.scroll_offset = self.scroll_offset.saturating_add(5);
+                }
                 KeyCode::Esc => return Ok(true), // Exit app
                 _ => {}
             },
@@ -264,7 +272,8 @@ impl App {
                             .borders(Borders::ALL)
                             .title(format!(" Messages - {mode_label} ")),
                     )
-                    .wrap(Wrap { trim: true });
+                    .wrap(Wrap { trim: true })
+                    .scroll((self.scroll_offset, 0));
 
                 f.render_widget(history_p, chunks[0]);
 
