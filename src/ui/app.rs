@@ -5,9 +5,9 @@ use chryzantema_types::Types;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout},
     style::{Color, Style},
-    widgets::{Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 use serde::Deserialize;
 
@@ -57,6 +57,7 @@ fn parse_chat_list(response: Types) -> Vec<String> {
     }
 }
 pub enum AppState {
+    SelectingSession(SelectorState),
     SelectingModel(SelectorState),
     SelectingChat(SelectorState),
     Chatting,
@@ -84,7 +85,7 @@ impl App {
         Self {
             client,
             is_chat_mode,
-            state: AppState::Chatting, // Initial dummy state before async initialization
+            state: AppState::Chatting,
             messages: Vec::new(),
             input_buffer: String::new(),
             is_loading: false,
@@ -93,9 +94,34 @@ impl App {
             scroll_offset: 0,
         }
     }
-
-    /// Initializes app state machine and prompts user if models/chats aren't specified
+    /// Checks for running sessions. If present, prompts the user to either pick one or start fresh.
     pub async fn initialize(&mut self) -> Result<()> {
+        // 1. Fetch active running sessions from backend
+        let sessions_payload = self
+            .client
+            .send_request("llama-cpp", "get_sessions", Types::Trigger)
+            .await?;
+
+        let active_sessions = parse_model_list(sessions_payload);
+
+        // 2. If active sessions exist, insert "New Session" as the first choice
+        if !active_sessions.is_empty() {
+            let mut options = vec!["+ Start New Session".to_string()];
+            options.extend(active_sessions);
+
+            self.state = AppState::SelectingSession(SelectorState::new(
+                " Select Active Session ".into(),
+                options,
+            ));
+            return Ok(());
+        }
+
+        // 3. Fall back to model selection if no sessions exist
+        self.start_model_selection().await
+    }
+
+    /// Helper to trigger model selection or move to chat selection if model is provided
+    async fn start_model_selection(&mut self) -> Result<()> {
         if self.selected_model.is_none() {
             let models_type = self
                 .client
@@ -134,6 +160,33 @@ impl App {
 
     pub async fn handle_key_event(&mut self, key: KeyEvent) -> Result<bool> {
         match &mut self.state {
+            AppState::SelectingSession(selector) => match key.code {
+                KeyCode::Up => selector.previous(),
+                KeyCode::Down => selector.next(),
+                KeyCode::Enter => {
+                    if let Some(choice) = selector.selected() {
+                        if choice == "+ Start New Session" {
+                            // Run traditional flow (model -> chat select)
+                            self.start_model_selection().await?;
+                        } else {
+                            // Load existing session state directly
+                            self.client
+                                .send_request(
+                                    "llama-cpp",
+                                    "load_session",
+                                    Types::Message(choice.clone()),
+                                )
+                                .await?;
+
+                            self.selected_model = Some(choice);
+                            self.state = AppState::Chatting;
+                        }
+                    }
+                }
+                KeyCode::Esc => return Ok(true),
+                _ => {}
+            },
+
             AppState::SelectingModel(selector) => match key.code {
                 KeyCode::Up => selector.previous(),
                 KeyCode::Down => selector.next(),
@@ -163,6 +216,7 @@ impl App {
                 KeyCode::Esc => return Ok(true),
                 _ => {}
             },
+
             AppState::SelectingChat(selector) => match key.code {
                 KeyCode::Up => selector.previous(),
                 KeyCode::Down => selector.next(),
@@ -182,9 +236,10 @@ impl App {
                         .send_request("llama-cpp", "toggle_chat_mode", Types::Trigger)
                         .await?;
                 }
-                KeyCode::Esc => return Ok(true), // Exit
+                KeyCode::Esc => return Ok(true),
                 _ => {}
             },
+
             AppState::Chatting => match key.code {
                 KeyCode::Char(c) => self.input_buffer.push(c),
                 KeyCode::Backspace => {
@@ -236,7 +291,7 @@ impl App {
                 KeyCode::Down => {
                     self.scroll_offset = self.scroll_offset.saturating_add(5);
                 }
-                KeyCode::Esc => return Ok(true), // Exit app
+                KeyCode::Esc => return Ok(true),
                 _ => {}
             },
         }
@@ -247,6 +302,7 @@ impl App {
         let size = f.area();
 
         match &mut self.state {
+            AppState::SelectingSession(s) => s.render(f, size),
             AppState::SelectingModel(s) => s.render(f, size),
             AppState::SelectingChat(s) => s.render(f, size),
             AppState::Chatting => {
@@ -255,7 +311,6 @@ impl App {
                     .constraints([Constraint::Min(3), Constraint::Length(3)].as_ref())
                     .split(size);
 
-                // Build conversation panel
                 let mut formatted_history = String::new();
                 for msg in &self.messages {
                     formatted_history.push_str(&format!("[{}]: {}\n\n", msg.role, msg.content));
@@ -280,7 +335,6 @@ impl App {
 
                 f.render_widget(history_p, chunks[0]);
 
-                // Build Input Panel
                 let input_p = Paragraph::new(self.input_buffer.as_str())
                     .style(Style::default().fg(Color::Yellow))
                     .block(
