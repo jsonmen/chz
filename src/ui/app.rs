@@ -178,6 +178,9 @@ impl App {
                         self.client.load_chat(&chat_id).await?;
                     }
                     self.state = AppState::Chatting;
+                    self.client
+                        .send_request("llama-cpp", "toggle_chat_mode", Types::Trigger)
+                        .await?;
                 }
                 KeyCode::Esc => return Ok(true), // Exit
                 _ => {}
