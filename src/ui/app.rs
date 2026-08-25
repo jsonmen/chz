@@ -9,9 +9,11 @@ use ratatui::{
     style::{Color, Style},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
@@ -23,7 +25,6 @@ pub struct ChatListItem {
     pub title: String,
 }
 
-/// Helper to parse model lists (Vec<String>)
 fn parse_model_list(response: Types) -> Vec<String> {
     match response {
         Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
@@ -38,12 +39,10 @@ fn parse_model_list(response: Types) -> Vec<String> {
     }
 }
 
-/// Helper to parse chat lists into formatted "id: title" strings
 fn parse_chat_list(response: Types) -> Vec<String> {
     match response {
         Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
         Types::Custom(val) => {
-            // Try parsing Vec<ChatListItem> and format as "id: title"
             if let Ok(items) = serde_json::from_value::<Vec<ChatListItem>>(val) {
                 items
                     .into_iter()
@@ -56,6 +55,7 @@ fn parse_chat_list(response: Types) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+
 pub enum AppState {
     SelectingSession(SelectorState),
     SelectingModel(SelectorState),
@@ -94,9 +94,83 @@ impl App {
             scroll_offset: 0,
         }
     }
-    /// Checks for running sessions. If present, prompts the user to either pick one or start fresh.
+
+    fn temp_history_path(&self, session_id: &str) -> PathBuf {
+        let clean_id = session_id.replace(['/', '\\', ':', ' '], "_");
+        std::env::temp_dir().join(format!("chryzantema_session_{clean_id}.json"))
+    }
+
+    fn save_history_to_temp(&self) {
+        let id_ref = if self.is_chat_mode {
+            self.selected_chat.as_ref().or(self.selected_model.as_ref())
+        } else {
+            self.selected_model.as_ref()
+        };
+
+        if let Some(id) = id_ref {
+            let path = self.temp_history_path(id);
+            if let Ok(json) = serde_json::to_string_pretty(&self.messages) {
+                let _ = fs::write(path, json);
+            }
+        }
+    }
+
+    fn load_history_from_temp(&mut self, session_id: &str) -> bool {
+        let path = self.temp_history_path(session_id);
+        if path.exists() {
+            if let Ok(data) = fs::read_to_string(path) {
+                if let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&data) {
+                    self.messages = msgs;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Synchronizes history from backend or temp storage, and restores backend context
+    async fn sync_and_load_chat_history(&mut self, chat_id: &str) -> Result<()> {
+        let history_resp = self
+            .client
+            .send_request(
+                "chat_manager",
+                "get_history",
+                Types::Message(chat_id.to_string()),
+            )
+            .await;
+
+        let mut loaded = false;
+        if let Ok(Types::Custom(val)) = history_resp {
+            if let Ok(msgs) = serde_json::from_value::<Vec<ChatMessage>>(val) {
+                self.messages = msgs;
+                loaded = true;
+            }
+        }
+
+        if !loaded {
+            self.load_history_from_temp(chat_id);
+        }
+
+        // Re-inject history into backend llama-cpp context if chat mode is active
+        if self.is_chat_mode && !self.messages.is_empty() {
+            self.restore_backend_context().await?;
+        }
+
+        Ok(())
+    }
+
+    /// Sends loaded chat messages to `llama-cpp` so its KV cache has the active context
+    async fn restore_backend_context(&mut self) -> Result<()> {
+        if let Ok(json_history) = serde_json::to_value(&self.messages) {
+            let _ = self
+                .client
+                .send_request("llama-cpp", "set_history", Types::Custom(json_history))
+                .await;
+        }
+        Ok(())
+    }
+
     pub async fn initialize(&mut self) -> Result<()> {
-        // 1. Fetch active running sessions from backend
         let sessions_payload = self
             .client
             .send_request("llama-cpp", "get_sessions", Types::Trigger)
@@ -104,7 +178,6 @@ impl App {
 
         let active_sessions = parse_model_list(sessions_payload);
 
-        // 2. If active sessions exist, insert "New Session" as the first choice
         if !active_sessions.is_empty() {
             let mut options = vec!["+ Start New Session".to_string()];
             options.extend(active_sessions);
@@ -116,12 +189,13 @@ impl App {
             return Ok(());
         }
 
-        // 3. Fall back to model selection if no sessions exist
         self.start_model_selection().await
     }
 
-    /// Helper to trigger model selection or move to chat selection if model is provided
     async fn start_model_selection(&mut self) -> Result<()> {
+        self.messages.clear();
+        self.selected_chat = None;
+
         if self.selected_model.is_none() {
             let models_type = self
                 .client
@@ -137,21 +211,28 @@ impl App {
             .prepare_model(self.selected_model.as_ref().unwrap())
             .await?;
 
-        if self.is_chat_mode && self.selected_chat.is_none() {
-            let chats_type = self
-                .client
-                .send_request("chat_manager", "list_chats", Types::Trigger)
+        if self.is_chat_mode {
+            self.client
+                .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
                 .await?;
-            let chats = parse_chat_list(chats_type);
-            self.state = AppState::SelectingChat(SelectorState::new(
-                " Select Chat to Resume ".into(),
-                chats,
-            ));
-            return Ok(());
+
+            if self.selected_chat.is_none() {
+                let chats_type = self
+                    .client
+                    .send_request("chat_manager", "list_chats", Types::Trigger)
+                    .await?;
+                let chats = parse_chat_list(chats_type);
+                self.state = AppState::SelectingChat(SelectorState::new(
+                    " Select Chat to Resume ".into(),
+                    chats,
+                ));
+                return Ok(());
+            }
         }
 
-        if let Some(chat) = &self.selected_chat {
+        if let Some(chat) = &self.selected_chat.clone() {
             self.client.load_chat(chat).await?;
+            self.sync_and_load_chat_history(chat).await?;
         }
 
         self.state = AppState::Chatting;
@@ -166,10 +247,16 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(choice) = selector.selected() {
                         if choice == "+ Start New Session" {
-                            // Run traditional flow (model -> chat select)
+                            self.selected_model = None;
+                            self.selected_chat = None;
+                            self.messages.clear();
                             self.start_model_selection().await?;
                         } else {
-                            // Load existing session state directly
+                            self.messages.clear();
+                            self.selected_chat = None;
+                            self.selected_model = Some(choice.clone());
+
+                            // Load existing backend session state file
                             self.client
                                 .send_request(
                                     "llama-cpp",
@@ -178,7 +265,17 @@ impl App {
                                 )
                                 .await?;
 
-                            self.selected_model = Some(choice);
+                            if self.is_chat_mode {
+                                self.client
+                                    .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
+                                    .await?;
+                            }
+
+                            // Load UI history
+                            if !self.load_history_from_temp(&choice) {
+                                self.messages.clear();
+                            }
+
                             self.state = AppState::Chatting;
                         }
                     }
@@ -192,10 +289,17 @@ impl App {
                 KeyCode::Down => selector.next(),
                 KeyCode::Enter => {
                     if let Some(model) = selector.selected() {
+                        self.messages.clear();
+                        self.selected_chat = None;
                         self.selected_model = Some(model.clone());
+
                         self.client.prepare_model(&model).await?;
 
-                        if self.is_chat_mode && self.selected_chat.is_none() {
+                        if self.is_chat_mode {
+                            self.client
+                                .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
+                                .await?;
+
                             let chats_type = self
                                 .client
                                 .send_request("chat_manager", "list_chats", Types::Trigger)
@@ -206,9 +310,6 @@ impl App {
                                 chats,
                             ));
                         } else {
-                            if let Some(chat) = &self.selected_chat {
-                                self.client.load_chat(chat).await?;
-                            }
                             self.state = AppState::Chatting;
                         }
                     }
@@ -228,13 +329,18 @@ impl App {
                             .unwrap_or(&selected_display_string)
                             .to_string();
 
+                        self.messages.clear();
                         self.selected_chat = Some(chat_id.clone());
+
+                        // Enable chat mode on backend
+                        self.client
+                            .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
+                            .await?;
+
                         self.client.load_chat(&chat_id).await?;
+                        self.sync_and_load_chat_history(&chat_id).await?;
                     }
                     self.state = AppState::Chatting;
-                    self.client
-                        .send_request("llama-cpp", "toggle_chat_mode", Types::Trigger)
-                        .await?;
                 }
                 KeyCode::Esc => return Ok(true),
                 _ => {}
@@ -283,6 +389,8 @@ impl App {
                             }
                             _ => {}
                         }
+
+                        self.save_history_to_temp();
                     }
                 }
                 KeyCode::Up => {
