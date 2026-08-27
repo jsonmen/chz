@@ -231,8 +231,8 @@ impl App {
         }
 
         if let Some(chat) = &self.selected_chat.clone() {
-            self.client.load_chat(chat).await?;
-            self.sync_and_load_chat_history(chat).await?;
+            //self.client.load_chat(chat).await?;
+            //self.sync_and_load_chat_history(chat).await?;
         }
 
         self.state = AppState::Chatting;
@@ -337,8 +337,8 @@ impl App {
                             .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
                             .await?;
 
-                        self.client.load_chat(&chat_id).await?;
-                        self.sync_and_load_chat_history(&chat_id).await?;
+                        //self.client.load_chat(&chat_id).await?;
+                        //self.sync_and_load_chat_history(&chat_id).await?;
                     }
                     self.state = AppState::Chatting;
                 }
