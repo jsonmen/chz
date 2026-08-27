@@ -211,28 +211,31 @@ impl App {
             .prepare_model(self.selected_model.as_ref().unwrap())
             .await?;
 
-        if self.is_chat_mode {
-            self.client
-                .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
-                .await?;
+        let chat_mode_event = if self.is_chat_mode {
+            "enable_chat_mode"
+        } else {
+            "disable_chat_mode"
+        };
+        self.client
+            .send_request("llama-cpp", chat_mode_event, Types::Trigger)
+            .await?;
 
-            if self.selected_chat.is_none() {
-                let chats_type = self
-                    .client
-                    .send_request("chat_manager", "list_chats", Types::Trigger)
-                    .await?;
-                let chats = parse_chat_list(chats_type);
-                self.state = AppState::SelectingChat(SelectorState::new(
-                    " Select Chat to Resume ".into(),
-                    chats,
-                ));
-                return Ok(());
-            }
+        if self.is_chat_mode && self.selected_chat.is_none() {
+            let chats_type = self
+                .client
+                .send_request("chat_manager", "list_chats", Types::Trigger)
+                .await?;
+            let chats = parse_chat_list(chats_type);
+            self.state = AppState::SelectingChat(SelectorState::new(
+                " Select Chat to Resume ".into(),
+                chats,
+            ));
+            return Ok(());
         }
 
-        if let Some(chat) = &self.selected_chat.clone() {
-            //self.client.load_chat(chat).await?;
-            //self.sync_and_load_chat_history(chat).await?;
+        if let Some(_chat) = &self.selected_chat.clone() {
+            // self.client.load_chat(chat).await?;
+            // self.sync_and_load_chat_history(chat).await?;
         }
 
         self.state = AppState::Chatting;
@@ -265,11 +268,14 @@ impl App {
                                 )
                                 .await?;
 
-                            if self.is_chat_mode {
-                                self.client
-                                    .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
-                                    .await?;
-                            }
+                            let chat_mode_event = if self.is_chat_mode {
+                                "enable_chat_mode"
+                            } else {
+                                "disable_chat_mode"
+                            };
+                            self.client
+                                .send_request("llama-cpp", chat_mode_event, Types::Trigger)
+                                .await?;
 
                             // Load UI history
                             if !self.load_history_from_temp(&choice) {
@@ -295,11 +301,16 @@ impl App {
 
                         self.client.prepare_model(&model).await?;
 
-                        if self.is_chat_mode {
-                            self.client
-                                .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
-                                .await?;
+                        let chat_mode_event = if self.is_chat_mode {
+                            "enable_chat_mode"
+                        } else {
+                            "disable_chat_mode"
+                        };
+                        self.client
+                            .send_request("llama-cpp", chat_mode_event, Types::Trigger)
+                            .await?;
 
+                        if self.is_chat_mode {
                             let chats_type = self
                                 .client
                                 .send_request("chat_manager", "list_chats", Types::Trigger)
@@ -332,13 +343,17 @@ impl App {
                         self.messages.clear();
                         self.selected_chat = Some(chat_id.clone());
 
-                        // Enable chat mode on backend
+                        let chat_mode_event = if self.is_chat_mode {
+                            "enable_chat_mode"
+                        } else {
+                            "disable_chat_mode"
+                        };
                         self.client
-                            .send_request("llama-cpp", "set_chat_mode", Types::Trigger)
+                            .send_request("llama-cpp", chat_mode_event, Types::Trigger)
                             .await?;
 
-                        //self.client.load_chat(&chat_id).await?;
-                        //self.sync_and_load_chat_history(&chat_id).await?;
+                        // self.client.load_chat(&chat_id).await?;
+                        // self.sync_and_load_chat_history(&chat_id).await?;
                     }
                     self.state = AppState::Chatting;
                 }
