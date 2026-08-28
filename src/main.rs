@@ -5,6 +5,7 @@ use anyhow::Result;
 use chryzantema_types::Types;
 use clap::{Parser, Subcommand};
 use ipc::IpcClient;
+use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use ui::{app::App, run_tui};
 
 #[derive(Parser)]
@@ -34,6 +35,16 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let file_appender = tracing_appender::rolling::daily("./logs", "app.log");
+    let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
+
+    // 2. Set up a Subscriber with a log filter and the file writer layer
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(
+            fmt::layer().with_writer(non_blocking).with_ansi(false), // Disable ANSI color codes in file output
+        )
+        .init();
     let socket_path = chryzantema_config::get_socket_path()?;
     let cli = Cli::parse();
     let client = IpcClient::new(&socket_path);

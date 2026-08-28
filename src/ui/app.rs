@@ -281,6 +281,7 @@ impl App {
                             if !self.load_history_from_temp(&choice) {
                                 self.messages.clear();
                             }
+                            tracing::info!(messages = ?self.messages, "History loaded");
 
                             self.state = AppState::Chatting;
                         }
@@ -374,38 +375,25 @@ impl App {
                             content: user_prompt.clone(),
                         });
 
-                        self.is_loading = true;
                         let payload = Types::ChatMessage {
                             role: "user".to_string(),
                             message: user_prompt,
                         };
 
-                        let res = self.client.send_request("llama-cpp", "ask", payload).await;
-                        self.is_loading = false;
+                        let res = self
+                            .client
+                            .send_request("llama-cpp", "ask", payload)
+                            .await?;
 
                         match res {
-                            Ok(Types::Message(msg)) => {
+                            Types::Message(msg) => {
                                 self.messages.push(ChatMessage {
                                     role: "assistant".to_string(),
                                     content: msg,
                                 });
                             }
-                            Ok(Types::ChatMessage { role, message }) => {
-                                self.messages.push(ChatMessage {
-                                    role,
-                                    content: message,
-                                });
-                            }
-                            Err(e) => {
-                                self.messages.push(ChatMessage {
-                                    role: "system".to_string(),
-                                    content: format!("Error: {e}"),
-                                });
-                            }
-                            _ => {}
+                            _ => anyhow::bail!("Incorrect datatype received from ask event"),
                         }
-
-                        self.save_history_to_temp();
                     }
                 }
                 KeyCode::Up => {
@@ -414,7 +402,10 @@ impl App {
                 KeyCode::Down => {
                     self.scroll_offset = self.scroll_offset.saturating_add(5);
                 }
-                KeyCode::Esc => return Ok(true),
+                KeyCode::Esc => {
+                    self.save_history_to_temp();
+                    return Ok(true);
+                }
                 _ => {}
             },
         }
@@ -437,9 +428,6 @@ impl App {
                 let mut formatted_history = String::new();
                 for msg in &self.messages {
                     formatted_history.push_str(&format!("[{}]: {}\n\n", msg.role, msg.content));
-                }
-                if self.is_loading {
-                    formatted_history.push_str("⏳ Thinking...\n");
                 }
 
                 let mode_label = if self.is_chat_mode {
