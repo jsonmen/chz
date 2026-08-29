@@ -1,24 +1,38 @@
 use crate::ipc::IpcClient;
 use crate::ui::selector::SelectorState;
 use anyhow::Result;
+use chrono::Utc;
 use chryzantema_types::Types;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Serialize, Deserialize)]
+struct CreateChatPayload {
+    chat_id: String,
+    meta: ChatMeta,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
-    pub content: String,
+    pub message: String,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ChatMeta {
+    pub title: String,
+    pub creation_date: String,
+    pub last_message_date: String,
+    pub messages: Vec<ChatMessage>,
+}
 #[derive(Deserialize)]
 pub struct ChatListItem {
     pub chat_id: String,
@@ -55,6 +69,33 @@ fn parse_chat_list(response: Types) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+
+fn generate_short_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{:06x}", nanos as u32)
+}
 
 pub enum AppState {
     SelectingSession(SelectorState),
@@ -73,6 +114,8 @@ pub struct App {
     pub selected_model: Option<String>,
     pub selected_chat: Option<String>,
     pub scroll_offset: u16,
+    pub show_prompt: bool,
+    pub prompt_input_buffer: String,
 }
 
 impl App {
@@ -92,6 +135,8 @@ impl App {
             selected_model: model,
             selected_chat: chat,
             scroll_offset: 0,
+            show_prompt: false,
+            prompt_input_buffer: String::new(),
         }
     }
 
@@ -110,6 +155,7 @@ impl App {
         if let Some(id) = id_ref {
             let path = self.temp_history_path(id);
             if let Ok(json) = serde_json::to_string_pretty(&self.messages) {
+                tracing::info!(path = ?path, json = ?json, "Chat saved");
                 let _ = fs::write(path, json);
             }
         }
@@ -127,46 +173,48 @@ impl App {
         }
         false
     }
+    async fn save_chat(&self, chat_name: String) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
 
-    /// Synchronizes history from backend or temp storage, and restores backend context
-    async fn sync_and_load_chat_history(&mut self, chat_id: &str) -> Result<()> {
-        let history_resp = self
-            .client
-            .send_request(
-                "chat_manager",
-                "get_history",
-                Types::Message(chat_id.to_string()),
-            )
-            .await;
+        let payload = CreateChatPayload {
+            chat_id: generate_short_id(),
+            meta: ChatMeta {
+                title: chat_name,
+                creation_date: now.clone(),
+                last_message_date: now,
+                messages: self.messages.clone(),
+            },
+        };
+        let value = serde_json::to_value(&payload)?;
 
-        let mut loaded = false;
-        if let Ok(Types::Custom(val)) = history_resp {
-            if let Ok(msgs) = serde_json::from_value::<Vec<ChatMessage>>(val) {
-                self.messages = msgs;
-                loaded = true;
-            }
-        }
-
-        if !loaded {
-            self.load_history_from_temp(chat_id);
-        }
-
-        // Re-inject history into backend llama-cpp context if chat mode is active
-        if self.is_chat_mode && !self.messages.is_empty() {
-            self.restore_backend_context().await?;
-        }
-
+        tracing::info!(value = ?value, "Save Chat");
+        self.client
+            .send_request("chat_manager", "create_chat", Types::Custom(value))
+            .await?;
         Ok(())
     }
 
-    /// Sends loaded chat messages to `llama-cpp` so its KV cache has the active context
-    async fn restore_backend_context(&mut self) -> Result<()> {
-        if let Ok(json_history) = serde_json::to_value(&self.messages) {
-            let _ = self
-                .client
-                .send_request("llama-cpp", "set_history", Types::Custom(json_history))
-                .await;
+    /// Synchronizes history from backend or temp storage, and restores backend context
+    async fn sync_and_load_chat_history(&mut self, chat_id: &str) -> Result<()> {
+        let chat_meta = self
+            .client
+            .send_request(
+                "chat_manager",
+                "get_chat",
+                Types::Message(chat_id.to_string()),
+            )
+            .await?;
+        if let Types::Custom(val) = &chat_meta {
+            if let Ok(meta) = ChatMeta::deserialize(val) {
+                self.messages = meta.messages;
+            }
         }
+
+        tracing::info!(chat_meta = ?chat_meta, "Load chat");
+        self.client
+            .send_request("llama-cpp", "load_chat", chat_meta)
+            .await?;
+
         Ok(())
     }
 
@@ -211,31 +259,19 @@ impl App {
             .prepare_model(self.selected_model.as_ref().unwrap())
             .await?;
 
-        let chat_mode_event = if self.is_chat_mode {
-            "enable_chat_mode"
-        } else {
-            "disable_chat_mode"
-        };
-        self.client
-            .send_request("llama-cpp", chat_mode_event, Types::Trigger)
-            .await?;
-
         if self.is_chat_mode && self.selected_chat.is_none() {
             let chats_type = self
                 .client
                 .send_request("chat_manager", "list_chats", Types::Trigger)
                 .await?;
             let chats = parse_chat_list(chats_type);
+            let mut options = vec!["+ Start New Chat".to_string()];
+            options.extend(chats);
             self.state = AppState::SelectingChat(SelectorState::new(
                 " Select Chat to Resume ".into(),
-                chats,
+                options,
             ));
             return Ok(());
-        }
-
-        if let Some(_chat) = &self.selected_chat.clone() {
-            // self.client.load_chat(chat).await?;
-            // self.sync_and_load_chat_history(chat).await?;
         }
 
         self.state = AppState::Chatting;
@@ -317,9 +353,11 @@ impl App {
                                 .send_request("chat_manager", "list_chats", Types::Trigger)
                                 .await?;
                             let chats = parse_chat_list(chats_type);
+                            let mut options = vec!["+ Start New Chat".to_string()];
+                            options.extend(chats);
                             self.state = AppState::SelectingChat(SelectorState::new(
                                 " Select Chat to Resume ".into(),
-                                chats,
+                                options,
                             ));
                         } else {
                             self.state = AppState::Chatting;
@@ -335,15 +373,6 @@ impl App {
                 KeyCode::Down => selector.next(),
                 KeyCode::Enter => {
                     if let Some(selected_display_string) = selector.selected() {
-                        let chat_id = selected_display_string
-                            .split_once(':')
-                            .map(|(id, _)| id.trim())
-                            .unwrap_or(&selected_display_string)
-                            .to_string();
-
-                        self.messages.clear();
-                        self.selected_chat = Some(chat_id.clone());
-
                         let chat_mode_event = if self.is_chat_mode {
                             "enable_chat_mode"
                         } else {
@@ -352,9 +381,17 @@ impl App {
                         self.client
                             .send_request("llama-cpp", chat_mode_event, Types::Trigger)
                             .await?;
+                        if selected_display_string != "+ Start New Chat" {
+                            let chat_id = selected_display_string
+                                .split_once(':')
+                                .map(|(id, _)| id.trim())
+                                .unwrap_or(&selected_display_string)
+                                .to_string();
 
-                        // self.client.load_chat(&chat_id).await?;
-                        // self.sync_and_load_chat_history(&chat_id).await?;
+                            self.messages.clear();
+                            self.selected_chat = Some(chat_id.clone());
+                            self.sync_and_load_chat_history(&chat_id).await?;
+                        }
                     }
                     self.state = AppState::Chatting;
                 }
@@ -362,17 +399,34 @@ impl App {
                 _ => {}
             },
 
-            AppState::Chatting => match key.code {
-                KeyCode::Char(c) => self.input_buffer.push(c),
-                KeyCode::Backspace => {
-                    self.input_buffer.pop();
+            AppState::Chatting => match (key.modifiers, key.code) {
+                (KeyModifiers::CONTROL, KeyCode::Char('s')) => {
+                    self.show_prompt = true;
                 }
-                KeyCode::Enter => {
-                    if !self.input_buffer.trim().is_empty() && !self.is_loading {
+                (_, KeyCode::Char(c)) => {
+                    if self.show_prompt {
+                        self.prompt_input_buffer.push(c)
+                    } else {
+                        self.input_buffer.push(c)
+                    }
+                }
+                (_, KeyCode::Backspace) => {
+                    if self.show_prompt {
+                        self.prompt_input_buffer.pop();
+                    } else {
+                        self.input_buffer.pop();
+                    }
+                }
+                (_, KeyCode::Enter) => {
+                    if self.show_prompt {
+                        let chat_name = self.prompt_input_buffer.drain(..).collect::<String>();
+                        self.save_chat(chat_name).await?;
+                        self.show_prompt = false;
+                    } else if !self.input_buffer.trim().is_empty() && !self.is_loading {
                         let user_prompt = self.input_buffer.drain(..).collect::<String>();
                         self.messages.push(ChatMessage {
                             role: "user".to_string(),
-                            content: user_prompt.clone(),
+                            message: user_prompt.clone(),
                         });
 
                         let payload = Types::ChatMessage {
@@ -389,20 +443,20 @@ impl App {
                             Types::Message(msg) => {
                                 self.messages.push(ChatMessage {
                                     role: "assistant".to_string(),
-                                    content: msg,
+                                    message: msg,
                                 });
                             }
                             _ => anyhow::bail!("Incorrect datatype received from ask event"),
                         }
                     }
                 }
-                KeyCode::Up => {
+                (_, KeyCode::Up) => {
                     self.scroll_offset = self.scroll_offset.saturating_sub(5);
                 }
-                KeyCode::Down => {
+                (_, KeyCode::Down) => {
                     self.scroll_offset = self.scroll_offset.saturating_add(5);
                 }
-                KeyCode::Esc => {
+                (_, KeyCode::Esc) => {
                     self.save_history_to_temp();
                     return Ok(true);
                 }
@@ -427,7 +481,7 @@ impl App {
 
                 let mut formatted_history = String::new();
                 for msg in &self.messages {
-                    formatted_history.push_str(&format!("[{}]: {}\n\n", msg.role, msg.content));
+                    formatted_history.push_str(&format!("[{}]: {}\n\n", msg.role, msg.message));
                 }
 
                 let mode_label = if self.is_chat_mode {
@@ -455,6 +509,17 @@ impl App {
                     );
 
                 f.render_widget(input_p, chunks[1]);
+
+                if self.show_prompt {
+                    let area = centered_rect(50, 10, f.area());
+
+                    f.render_widget(Clear, area);
+                    let input_widget = Paragraph::new(self.prompt_input_buffer.as_str())
+                        .style(Style::default().fg(Color::Yellow))
+                        .block(Block::default().borders(Borders::ALL).title("Chat name"));
+
+                    f.render_widget(input_widget, area);
+                }
             }
         }
     }
