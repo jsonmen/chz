@@ -35,7 +35,9 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let file_appender = tracing_appender::rolling::daily("./logs", "app.log");
+    let mut logging_dir = std::env::temp_dir();
+    logging_dir.push("chz");
+    let file_appender = tracing_appender::rolling::daily(logging_dir, "chz.log");
     let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
 
     // 2. Set up a Subscriber with a log filter and the file writer layer
