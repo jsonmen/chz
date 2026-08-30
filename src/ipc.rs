@@ -63,19 +63,4 @@ impl IpcClient {
             .await?;
         Ok(())
     }
-
-    /// Loads chat history into llama-cpp and warms up the KV cache
-    pub async fn load_chat(&self, chat_name: &str) -> Result<()> {
-        let chat_meta = self
-            .send_request(
-                "chat_manager",
-                "get_chat",
-                Types::Message(chat_name.to_string()),
-            )
-            .await?;
-
-        self.send_request("llama-cpp", "load_chat", chat_meta)
-            .await?;
-        Ok(())
-    }
 }

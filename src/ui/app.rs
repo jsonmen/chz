@@ -43,11 +43,7 @@ fn parse_model_list(response: Types) -> Vec<String> {
     match response {
         Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
         Types::Custom(val) => {
-            if let Ok(vec) = serde_json::from_value::<Vec<String>>(val) {
-                vec
-            } else {
-                Vec::new()
-            }
+            serde_json::from_value::<Vec<String>>(val).unwrap_or_default()
         }
         _ => Vec::new(),
     }
@@ -163,14 +159,12 @@ impl App {
 
     fn load_history_from_temp(&mut self, session_id: &str) -> bool {
         let path = self.temp_history_path(session_id);
-        if path.exists() {
-            if let Ok(data) = fs::read_to_string(path) {
-                if let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&data) {
+        if path.exists()
+            && let Ok(data) = fs::read_to_string(path)
+                && let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&data) {
                     self.messages = msgs;
                     return true;
                 }
-            }
-        }
         false
     }
     async fn save_chat(&self, chat_name: String) -> Result<()> {
@@ -204,11 +198,10 @@ impl App {
                 Types::Message(chat_id.to_string()),
             )
             .await?;
-        if let Types::Custom(val) = &chat_meta {
-            if let Ok(meta) = ChatMeta::deserialize(val) {
+        if let Types::Custom(val) = &chat_meta
+            && let Ok(meta) = ChatMeta::deserialize(val) {
                 self.messages = meta.messages;
             }
-        }
 
         tracing::info!(chat_meta = ?chat_meta, "Load chat");
         self.client
