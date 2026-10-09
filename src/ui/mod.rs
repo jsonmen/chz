@@ -24,12 +24,13 @@ pub async fn run_tui(mut app: App) -> Result<()> {
         terminal.draw(|f| app.render(f))?;
 
         if event::poll(std::time::Duration::from_millis(100))?
-            && let CEvent::Key(key) = event::read()? {
-                let should_exit = app.handle_key_event(key).await?;
-                if should_exit {
-                    break;
-                }
+            && let CEvent::Key(key) = event::read()?
+        {
+            let should_exit = app.handle_key_event(key).await?;
+            if should_exit {
+                break;
             }
+        }
     }
 
     disable_raw_mode()?;

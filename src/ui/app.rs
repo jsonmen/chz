@@ -42,9 +42,7 @@ pub struct ChatListItem {
 fn parse_model_list(response: Types) -> Vec<String> {
     match response {
         Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
-        Types::Custom(val) => {
-            serde_json::from_value::<Vec<String>>(val).unwrap_or_default()
-        }
+        Types::Custom(val) => serde_json::from_value::<Vec<String>>(val).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -161,10 +159,11 @@ impl App {
         let path = self.temp_history_path(session_id);
         if path.exists()
             && let Ok(data) = fs::read_to_string(path)
-                && let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&data) {
-                    self.messages = msgs;
-                    return true;
-                }
+            && let Ok(msgs) = serde_json::from_str::<Vec<ChatMessage>>(&data)
+        {
+            self.messages = msgs;
+            return true;
+        }
         false
     }
     async fn save_chat(&self, chat_name: String) -> Result<()> {
@@ -199,9 +198,10 @@ impl App {
             )
             .await?;
         if let Types::Custom(val) = &chat_meta
-            && let Ok(meta) = ChatMeta::deserialize(val) {
-                self.messages = meta.messages;
-            }
+            && let Ok(meta) = ChatMeta::deserialize(val)
+        {
+            self.messages = meta.messages;
+        }
 
         tracing::info!(chat_meta = ?chat_meta, "Load chat");
         self.client
