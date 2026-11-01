@@ -9,9 +9,9 @@ tokio = { version = "1.49.0", features = ["full"] }
 anyhow = "1.0.101"
 ratatui = "0.30.0"
 
-chryzantema-proto = {path = "../../crates/chryzantema-proto"}
-chryzantema-types = {path = "../../crates/chryzantema-types"}
-chryzantema-config = {path = "../../crates/chryzantema-config"}
+chryzantema-proto = {workspace = true, features = ["communication"]}
+chryzantema-types.workspace = true
+chryzantema-config.workspace = true
 chrono = "0.4.45"
 crossterm = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
