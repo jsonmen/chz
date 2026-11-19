@@ -67,7 +67,7 @@ async fn main() -> Result<()> {
                 match response {
                     Types::Message(msg) => println!("{msg}"),
                     Types::ChatMessage { message, .. } => println!("{message}"),
-                    Types::ErrorMessage(e) => eprintln!("❌ Error: {e}"),
+                    Types::Error(e) => eprintln!("❌ Error: {e}"),
                     _ => println!("{:?}", response),
                 }
             } else {

@@ -42,7 +42,7 @@ impl IpcClient {
         let response = receive_event(&mut reader).await?;
 
         match response.payload {
-            Types::ErrorMessage(err) => Err(anyhow!("Error from '{petal_name}': {err}")),
+            Types::Error(err) => Err(anyhow!("Error from '{petal_name}': {err}")),
             other => Ok(other),
         }
     }
