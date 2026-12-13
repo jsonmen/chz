@@ -33,8 +33,10 @@ impl IpcClient {
         let (mut reader, mut writer) = stream.into_split();
 
         let event = Event {
+            id: 0,
             petal_name: petal_name.to_string(),
             event_name: event_name.to_string(),
+            is_special: false,
             payload,
         };
 
@@ -54,7 +56,7 @@ impl IpcClient {
             .send_request(
                 "model_manager",
                 "get_model",
-                Types::Message(model_name.to_string()),
+                Types::Value(serde_json::Value::String(model_name.to_string())),
             )
             .await?;
 

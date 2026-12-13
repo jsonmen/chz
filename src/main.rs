@@ -47,9 +47,10 @@ async fn main() -> Result<()> {
             fmt::layer().with_writer(non_blocking).with_ansi(false), // Disable ANSI color codes in file output
         )
         .init();
-    let socket_path = chryzantema_config::get_socket_path()?;
+    let config_path = chryzantema_config::get_default_config_path()?;
+    let config = chryzantema_config::get_config(config_path, "CHRYZANTEMA")?;
     let cli = Cli::parse();
-    let client = IpcClient::new(&socket_path);
+    let client = IpcClient::new(&config.server.socket_path);
 
     match cli.command {
         Commands::Ask { query, model } => {
@@ -58,15 +59,15 @@ async fn main() -> Result<()> {
                 if let Some(m) = model {
                     client.prepare_model(&m).await?;
                 }
-                let payload = Types::ChatMessage {
+                let payload = Types::Value(serde_json::to_value(chryzantema_proto::Prompt {
                     role: "user".to_string(),
                     message: question,
-                };
+                    stream: false,
+                })?);
                 let response = client.send_request("llama-cpp", "ask", payload).await?;
 
                 match response {
-                    Types::Message(msg) => println!("{msg}"),
-                    Types::ChatMessage { message, .. } => println!("{message}"),
+                    Types::Value(serde_json::Value::String(msg)) => println!("{msg}"),
                     Types::Error(e) => eprintln!("❌ Error: {e}"),
                     _ => println!("{:?}", response),
                 }

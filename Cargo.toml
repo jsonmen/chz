@@ -9,7 +9,7 @@ tokio = { version = "1.49.0", features = ["full"] }
 anyhow = "1.0.101"
 ratatui = "0.30.0"
 
-chryzantema-proto = {path = "../chryzantema/crates/chryzantema-proto", features = ["communication"]}
+chryzantema-proto = {path = "../chryzantema/crates/chryzantema-proto", features = ["communication", "prompt"]}
 chryzantema-types = {path = "../chryzantema/crates/chryzantema-types", version = "0.4.0"}
 chryzantema-config = {path = "../chryzantema/crates/chryzantema-config", version = "0.4.0"}
 chrono = "0.4.45"

@@ -41,16 +41,20 @@ pub struct ChatListItem {
 
 fn parse_model_list(response: Types) -> Vec<String> {
     match response {
-        Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
-        Types::Custom(val) => serde_json::from_value::<Vec<String>>(val).unwrap_or_default(),
+        Types::Value(serde_json::Value::String(msg)) => {
+            msg.lines().map(|s| s.to_string()).collect()
+        }
+        Types::Value(val) => serde_json::from_value::<Vec<String>>(val).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
 
 fn parse_chat_list(response: Types) -> Vec<String> {
     match response {
-        Types::Message(msg) => msg.lines().map(|s| s.to_string()).collect(),
-        Types::Custom(val) => {
+        Types::Value(serde_json::Value::String(msg)) => {
+            msg.lines().map(|s| s.to_string()).collect()
+        }
+        Types::Value(val) => {
             if let Ok(items) = serde_json::from_value::<Vec<ChatListItem>>(val) {
                 items
                     .into_iter()
@@ -182,7 +186,7 @@ impl App {
 
         tracing::info!(value = ?value, "Save Chat");
         self.client
-            .send_request("chat_manager", "create_chat", Types::Custom(value))
+            .send_request("chat_manager", "create_chat", Types::Value(value))
             .await?;
         Ok(())
     }
@@ -194,10 +198,10 @@ impl App {
             .send_request(
                 "chat_manager",
                 "get_chat",
-                Types::Message(chat_id.to_string()),
+                Types::Value(serde_json::Value::String(chat_id.to_string())),
             )
             .await?;
-        if let Types::Custom(val) = &chat_meta
+        if let Types::Value(val) = &chat_meta
             && let Ok(meta) = ChatMeta::deserialize(val)
         {
             self.messages = meta.messages;
@@ -293,7 +297,7 @@ impl App {
                                 .send_request(
                                     "llama-cpp",
                                     "load_session",
-                                    Types::Message(choice.clone()),
+                                    Types::Value(serde_json::Value::String(choice.clone())),
                                 )
                                 .await?;
 
@@ -422,10 +426,12 @@ impl App {
                             message: user_prompt.clone(),
                         });
 
-                        let payload = Types::ChatMessage {
-                            role: "user".to_string(),
-                            message: user_prompt,
-                        };
+                        let payload =
+                            Types::Value(serde_json::to_value(chryzantema_proto::Prompt {
+                                role: "user".to_string(),
+                                message: user_prompt,
+                                stream: false,
+                            })?);
 
                         let res = self
                             .client
@@ -433,7 +439,7 @@ impl App {
                             .await?;
 
                         match res {
-                            Types::Message(msg) => {
+                            Types::Value(serde_json::Value::String(msg)) => {
                                 self.messages.push(ChatMessage {
                                     role: "assistant".to_string(),
                                     message: msg,
