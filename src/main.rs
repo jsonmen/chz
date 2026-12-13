@@ -1,12 +1,17 @@
-mod ipc;
 mod ui;
 
 use anyhow::Result;
-use chryzantema_types::Types;
+use chryzantema_config::{ClientConfig, get_config, get_default_config_path};
+use chryzantema_hdk::{Client, InferenceExt, ModelManagerExt};
+use chryzantema_proto::Prompt;
 use clap::{Parser, Subcommand};
-use ipc::IpcClient;
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use ui::{app::App, run_tui};
+
+pub const APP_NAME: &str = "chz";
+pub const LOG_FILE: &str = "chz.log";
+pub const CONFIG_FILE: &str = "chz.toml";
+pub const CONFIG_PREFIX: &str = "CHZ";
 
 #[derive(Parser)]
 #[command(name = "chz", author, version, about = "Chryzantema CLI Client")]
@@ -35,42 +40,47 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let proj_dirs = directories::ProjectDirs::from("com", "jsonmen", APP_NAME)
+        .ok_or(anyhow::anyhow!("Unable to get project dirs"))?;
+    // Setup Logs
     let mut logging_dir = std::env::temp_dir();
-    logging_dir.push("chz");
-    let file_appender = tracing_appender::rolling::daily(logging_dir, "chz.log");
+    logging_dir.push(APP_NAME);
+    let file_appender = tracing_appender::rolling::daily(logging_dir, LOG_FILE);
     let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
 
-    // 2. Set up a Subscriber with a log filter and the file writer layer
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with(
             fmt::layer().with_writer(non_blocking).with_ansi(false), // Disable ANSI color codes in file output
         )
         .init();
-    let config_path = chryzantema_config::get_default_config_path()?;
-    let config = chryzantema_config::get_config(config_path, "CHRYZANTEMA")?;
+
+    // Setup Server & Client Config + HDK Client
+    let server_config_path = get_default_config_path()?;
+    let server_config = get_config(server_config_path, "CHRYZANTEMA")?;
+
+    let client_config_path = proj_dirs.config_dir().join(CONFIG_FILE);
+    let client_config = ClientConfig::from_file(client_config_path, CONFIG_PREFIX)?;
+    let mut client = Client::new(APP_NAME, client_config)?;
+    client.connect(server_config.server.socket_path).await?;
+
     let cli = Cli::parse();
-    let client = IpcClient::new(&config.server.socket_path);
 
     match cli.command {
         Commands::Ask { query, model } => {
             if let Some(question) = query {
                 // Direct CLI query to stdout
                 if let Some(m) = model {
-                    client.prepare_model(&m).await?;
+                    client.get_and_load_model(&m).await?;
                 }
-                let payload = Types::Value(serde_json::to_value(chryzantema_proto::Prompt {
+                let prompt = Prompt {
                     role: "user".to_string(),
                     message: question,
                     stream: false,
-                })?);
-                let response = client.send_request("llama-cpp", "ask", payload).await?;
+                };
+                let response = client.ask(prompt).await?;
 
-                match response {
-                    Types::Value(serde_json::Value::String(msg)) => println!("{msg}"),
-                    Types::Error(e) => eprintln!("❌ Error: {e}"),
-                    _ => println!("{:?}", response),
-                }
+                println!("{:?}", response)
             } else {
                 // Interactive Stateless TUI
                 let app = App::new(client, false, model, None);
