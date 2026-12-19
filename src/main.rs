@@ -1,10 +1,11 @@
+pub mod config;
 mod ui;
 
 use anyhow::Result;
 use chryzantema_config::{ClientConfig, get_config, get_default_config_path};
-use chryzantema_hdk::{Client, InferenceExt, ModelManagerExt};
-use chryzantema_proto::Prompt;
+use chryzantema_hdk::{Client, ModelManagerExt, ReceivedEvent};
 use clap::{Parser, Subcommand};
+use config::ChzConfig;
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use ui::{app::App, run_tui};
 
@@ -42,7 +43,6 @@ enum Commands {
 async fn main() -> Result<()> {
     let proj_dirs = directories::ProjectDirs::from("com", "jsonmen", APP_NAME)
         .ok_or(anyhow::anyhow!("Unable to get project dirs"))?;
-    // Setup Logs
     let mut logging_dir = std::env::temp_dir();
     logging_dir.push(APP_NAME);
     let file_appender = tracing_appender::rolling::daily(logging_dir, LOG_FILE);
@@ -50,17 +50,15 @@ async fn main() -> Result<()> {
 
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .with(
-            fmt::layer().with_writer(non_blocking).with_ansi(false), // Disable ANSI color codes in file output
-        )
+        .with(fmt::layer().with_writer(non_blocking).with_ansi(false))
         .init();
 
-    // Setup Server & Client Config + HDK Client
     let server_config_path = get_default_config_path()?;
     let server_config = get_config(server_config_path, "CHRYZANTEMA")?;
 
     let client_config_path = proj_dirs.config_dir().join(CONFIG_FILE);
     let client_config = ClientConfig::from_file(client_config_path, CONFIG_PREFIX)?;
+    let chz_config = ChzConfig::from_client_config(client_config.clone());
     let mut client = Client::new(APP_NAME, client_config)?;
     client.connect(server_config.server.socket_path).await?;
 
@@ -69,27 +67,47 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Ask { query, model } => {
             if let Some(question) = query {
-                // Direct CLI query to stdout
-                if let Some(m) = model {
-                    client.get_and_load_model(&m).await?;
+                if let Some(ref m) = model {
+                    client.get_and_load_model(m).await?;
                 }
-                let prompt = Prompt {
+
+                let payload = chryzantema_proto::Prompt {
                     role: "user".to_string(),
                     message: question,
                     stream: false,
                 };
-                let response = client.ask(prompt).await?;
 
-                println!("{:?}", response)
+                let event = client
+                    .send_and_receive_event(
+                        &chz_config.client.default_inference,
+                        "ask",
+                        chryzantema_types::Types::Value(serde_json::to_value(payload)?),
+                    )
+                    .await?;
+
+                let response: String = loop {
+                    match event {
+                        ReceivedEvent::Regular(types_val) => {
+                            break App::decode_reply(types_val)?;
+                        }
+                        ReceivedEvent::Stream(stream_id) => {
+                            let types_val = client.convert_stream_to_regular(stream_id).await?;
+                            break App::decode_reply(types_val)?;
+                        }
+                        ReceivedEvent::Approval { id, .. } => {
+                            client.approve(id).await?;
+                        }
+                    }
+                };
+
+                println!("{response}");
             } else {
-                // Interactive Stateless TUI
-                let app = App::new(client, false, model, None);
+                let app = App::new(client, chz_config, false, model, None);
                 run_tui(app).await?;
             }
         }
         Commands::Chat { model, chat } => {
-            // Interactive Stateful TUI
-            let app = App::new(client, true, model, chat);
+            let app = App::new(client, chz_config, true, model, chat);
             run_tui(app).await?;
         }
     }
