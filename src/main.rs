@@ -6,6 +6,7 @@ use chryzantema_config::{ClientConfig, get_config, get_default_config_path};
 use chryzantema_hdk::{Client, ModelManagerExt, ReceivedEvent};
 use clap::{Parser, Subcommand};
 use config::ChzConfig;
+use std::io::{self, Write};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 use ui::{app::App, run_tui};
 
@@ -39,6 +40,16 @@ enum Commands {
     },
 }
 
+fn prompt_cli_approval(message: &str) -> Result<bool> {
+    eprint!("\nApproval required:\n{message}\nApprove? [y/N]: ");
+    io::stderr().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    let trimmed = input.trim().to_ascii_lowercase();
+    Ok(trimmed == "y" || trimmed == "yes")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let proj_dirs = directories::ProjectDirs::from("com", "jsonmen", APP_NAME)
@@ -61,6 +72,12 @@ async fn main() -> Result<()> {
     let chz_config = ChzConfig::from_client_config(client_config.clone());
     let mut client = Client::new(APP_NAME, client_config)?;
     client.connect(server_config.server.socket_path).await?;
+    client
+        .ensure_installed(vec![
+            "model_manager".to_string(),
+            "chat_manager".to_string(),
+        ])
+        .await?;
 
     let cli = Cli::parse();
 
@@ -77,7 +94,7 @@ async fn main() -> Result<()> {
                     stream: false,
                 };
 
-                let event = client
+                let mut event = client
                     .send_and_receive_event(
                         &chz_config.client.default_inference,
                         "ask",
@@ -94,8 +111,13 @@ async fn main() -> Result<()> {
                             let types_val = client.convert_stream_to_regular(stream_id).await?;
                             break App::decode_reply(types_val)?;
                         }
-                        ReceivedEvent::Approval { id, .. } => {
-                            client.approve(id).await?;
+                        ReceivedEvent::Approval { id, message } => {
+                            if prompt_cli_approval(&message)? {
+                                client.approve(id).await?;
+                            } else {
+                                client.reject(id).await?;
+                            }
+                            event = client.receive_event(id).await?;
                         }
                     }
                 };

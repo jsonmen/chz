@@ -9,11 +9,12 @@ tokio = { version = "1.49.0", features = ["full"] }
 anyhow = "1.0.101"
 ratatui = "0.29.0"
 
-chryzantema-proto = {path = "../chryzantema/crates/chryzantema-proto", features = ["prompt", "model-metadata", "chat-metadata", "chat-message"], version = "0.4.0"}
-chryzantema-error = {path = "../chryzantema/crates/chryzantema-error", features = [ "client-error"], version = "0.4.0"}
-chryzantema-hdk = {path = "../chryzantema/crates/chryzantema-hdk", version = "0.4.0"}
-chryzantema-types = {path = "../chryzantema/crates/chryzantema-types", version = "0.4.0"}
-chryzantema-config = {path = "../chryzantema/crates/chryzantema-config", version = "0.4.0"}
+chryzantema-proto = { version = "0.5.0", features = ["prompt", "model-metadata", "chat-metadata", "chat-message"] }
+chryzantema-error = { version = "0.5.0", features = [ "client-error"] }
+chryzantema-hdk = {version = "0.5.0"}
+chryzantema-types = {version = "0.5.0"}
+chryzantema-config = {version = "0.5.0"}
+
 crossterm = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
@@ -23,3 +24,4 @@ tracing-appender = "0.2.5"
 time = { version = "0.3.55", features = ["formatting"] }
 directories = "6.0.0"
 tui-textarea = "0.7.0"
+dashmap = "6.2.1"

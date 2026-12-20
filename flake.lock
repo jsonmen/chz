@@ -1,22 +1,5 @@
 {
   "nodes": {
-    "chryzantema": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796325743,
-        "narHash": "sha256-ka5ef5qcW9ZRV6Dt/VK61ldSVYa04mCb9q/BYffzRnY=",
-        "ref": "refs/heads/main",
-        "rev": "7f88eebbff6bbf9503e0aa5f5f457a1d49698595",
-        "revCount": 116,
-        "type": "git",
-        "url": "ssh://git@github.com/jsonmen/chryzantema.git"
-      },
-      "original": {
-        "rev": "7f88eebbff6bbf9503e0aa5f5f457a1d49698595",
-        "type": "git",
-        "url": "ssh://git@github.com/jsonmen/chryzantema.git"
-      }
-    },
     "flake-utils": {
       "inputs": {
         "systems": "systems"
@@ -53,7 +36,6 @@
     },
     "root": {
       "inputs": {
-        "chryzantema": "chryzantema",
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"

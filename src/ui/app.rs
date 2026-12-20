@@ -1,11 +1,13 @@
 use crate::config::ChzConfig;
 use crate::ui::selector::SelectorState;
-use crate::ui::tab::{ChzTab, Mode};
+use crate::ui::session::ModelSession;
+use crate::ui::tab::{ApprovalDecision, ChzTab, Mode};
 use anyhow::Result;
 use chryzantema_hdk::{ChatManagerExt, Client, InferenceExt, ModelManagerExt, ReceivedEvent};
 use chryzantema_proto::{ChatEntry, ChatMessage, ChatMetadata, ModelContext, Prompt, ToolSettings};
 use chryzantema_types::Types;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dashmap::DashMap;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -22,9 +24,8 @@ use tui_textarea::{Input, TextArea};
 
 pub type App = Chz;
 
-/// Callback used by the harness to request an approval popup (e.g., in `Mode::Build`).
-/// Returns `Some(prompt_message)` to display a popup, or `None` if auto-decided.
-pub type ApprovalCallback = Arc<dyn Fn(&ChzTab, &str) -> Option<String> + Send + Sync>;
+/// Callback used by the harness to decide how to handle an approval request.
+pub type ApprovalCallback = Arc<dyn Fn(&ChzTab, &str) -> ApprovalDecision + Send + Sync>;
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let popup_layout = Layout::default()
@@ -106,8 +107,7 @@ pub enum AppMode {
 pub struct Chz {
     pub client: Client,
     pub config: ChzConfig,
-    pub tabs: Vec<ChzTab>,
-    pub current_tab: usize,
+    pub sessions: DashMap<String, ModelSession>,
     pub mode: AppMode,
     pub popup: Option<PopupState>,
     pub textarea: TextArea<'static>,
@@ -131,22 +131,13 @@ impl Chz {
         let textarea = Self::new_textarea();
         let status_line = config.status_line.clone();
 
-        let default_callback: ApprovalCallback = Arc::new(|tab, action_desc| {
-            if tab.mode.auto_approve() {
-                None
-            } else {
-                Some(format!(
-                    "Tab mode [{}] requests approval for:\n{action_desc}",
-                    tab.mode.label()
-                ))
-            }
-        });
+        let default_callback: ApprovalCallback =
+            Arc::new(|tab, action_desc| tab.mode.approval_decision(action_desc));
 
         Self {
             client,
             config,
-            tabs: Vec::new(),
-            current_tab: 0,
+            sessions: DashMap::new(),
             mode: AppMode::CommandMode,
             popup: None,
             textarea,
@@ -160,12 +151,34 @@ impl Chz {
         }
     }
 
-    fn current_tab_mut(&mut self) -> Option<&mut ChzTab> {
-        self.tabs.get_mut(self.current_tab)
+    fn active_session_has_tabs(&self) -> bool {
+        self.active_model
+            .as_deref()
+            .and_then(|name| self.sessions.get(name))
+            .map(|s| !s.tabs.is_empty())
+            .unwrap_or(false)
     }
 
-    fn current_tab_ref(&self) -> Option<&ChzTab> {
-        self.tabs.get(self.current_tab)
+    fn active_session_current_tab_idx(&self) -> Option<usize> {
+        self.active_model
+            .as_deref()
+            .and_then(|name| self.sessions.get(name))
+            .and_then(|s| {
+                if s.tabs.is_empty() {
+                    None
+                } else {
+                    Some(s.current_tab)
+                }
+            })
+    }
+
+    fn ensure_session_entry(&self, session_name: &str) {
+        if !self.sessions.contains_key(session_name) {
+            self.sessions.insert(
+                session_name.to_string(),
+                ModelSession::new(ModelContext::default()),
+            );
+        }
     }
 
     fn growable_input_height(&self, available_width: u16) -> u16 {
@@ -199,9 +212,15 @@ impl Chz {
     }
 
     async fn save_current_tab_chat(&mut self, chat_name: String) -> Result<()> {
-        let Some(tab) = self.current_tab_ref() else {
-            return Ok(());
+        let Some(model_name) = self.active_model.clone() else {
+            return Err(anyhow::anyhow!(
+                "Active model should be loaded before saving chat"
+            ));
         };
+        if !self.active_session_has_tabs() {
+            return Ok(());
+        }
+
         let now = OffsetDateTime::now_utc();
         let title = if chat_name.trim().is_empty() {
             format!("Chat {}", generate_short_id())
@@ -209,28 +228,35 @@ impl Chz {
             chat_name.trim().to_string()
         };
 
+        let model_context = self
+            .sessions
+            .get(&model_name)
+            .map(|s| s.model_context.clone())
+            .ok_or(anyhow::anyhow!("Can't save chat without active model"))?;
+
+        let messages = self.client.chat_history_get().await?;
         let entry = ChatEntry {
             chat_id: generate_short_id(),
             meta: ChatMetadata {
                 title,
                 creation_date: now,
                 last_message_date: now,
-                messages: tab.messages.clone(),
-                tool_allowlist: None,
-                tool_blocklist: None,
+                messages,
+                model_context,
             },
         };
-
         self.client.create_chat(entry).await?;
-        if let Some(t) = self.current_tab_mut() {
+        if let Some(mut session) = self.sessions.get_mut(&model_name)
+            && let Some(t) = session.current_tab_mut()
+        {
             t.dirty = false;
         }
         self.status_line = "Chat saved.".to_string();
         Ok(())
     }
 
-    /// Loads a model returning a plain `String` session name; sends `serde_json::Value::Null`
-    /// when `custom_system_prompt` is `None` so the backend uses the model's default context.
+    /// Loads a model returning a plain `String` session name and inserts a `ModelSession`
+    /// into `self.sessions`.
     async fn load_model_session(
         &mut self,
         model_name: &str,
@@ -242,6 +268,8 @@ impl Chz {
         }
 
         let payload = Types::Value(serde_json::to_value(&meta)?);
+        let model_context = meta.clone().get_default_context();
+
         let resp = match self
             .client
             .send_and_receive_event(&self.client.config.default_inference, "model_load", payload)
@@ -256,6 +284,8 @@ impl Chz {
             other => return Err(anyhow::anyhow!("Unexpected model_load response: {other:?}")),
         };
 
+        self.sessions
+            .insert(session_name.clone(), ModelSession::new(model_context));
         self.active_model = Some(session_name.clone());
         Ok(session_name)
     }
@@ -345,17 +375,30 @@ impl Chz {
             }
         };
 
+        self.ensure_session_entry(&session_id);
+
+        let base_context = context.unwrap_or_else(|| {
+            self.sessions
+                .get(&session_id)
+                .map(|s| s.model_context.clone())
+                .unwrap_or_default()
+        });
+        let effective_context = mode.apply_to_context(base_context, &self.config);
+
         let tab = ChzTab::create_tab(
             &self.client,
             session_id.clone(),
             self.is_chat_mode,
             mode,
-            context,
+            Some(effective_context),
         )
         .await?;
-        self.active_model = Some(session_id);
-        self.tabs.push(tab);
-        self.current_tab = self.tabs.len() - 1;
+
+        self.active_model = Some(session_id.clone());
+        if let Some(mut session) = self.sessions.get_mut(&session_id) {
+            session.push_tab(tab);
+        }
+
         self.mode = AppMode::ChattingMode;
         self.status_line = format!(
             "Created [{}] tab; type prompt and press Enter.",
@@ -365,20 +408,41 @@ impl Chz {
     }
 
     async fn switch_to_tab(&mut self, index: usize) -> Result<()> {
-        if index < self.tabs.len() {
-            self.current_tab = index;
-            if let Some(tab) = self.current_tab_ref() {
-                tab.load_tab(&self.client).await?;
+        let Some(model_name) = self.active_model.clone() else {
+            return Ok(());
+        };
+        let target_tab = if let Some(mut session) = self.sessions.get_mut(&model_name) {
+            if index < session.tabs.len() {
+                session.current_tab = index;
+                Some((
+                    session.tabs[index].model_session_id.clone(),
+                    session.tabs[index].context_session_id.clone(),
+                ))
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        if let Some((model_session_id, context_session_id)) = target_tab {
+            self.client.model_switch(model_session_id).await?;
+            self.client.context_switch(context_session_id).await?;
         }
         Ok(())
     }
 
     async fn request_close_tab(&mut self, index: usize) -> Result<()> {
-        if index >= self.tabs.len() {
+        let Some(model_name) = self.active_model.clone() else {
             return Ok(());
-        }
-        if self.tabs[index].dirty && !self.tabs[index].messages.is_empty() {
+        };
+        let should_warn = self
+            .sessions
+            .get(&model_name)
+            .and_then(|s| s.tabs.get(index).map(|t| t.dirty && !t.messages.is_empty()))
+            .unwrap_or(false);
+
+        if should_warn {
             self.popup = Some(PopupState::Warning {
                 title: " Unsaved Chat Warning ".to_string(),
                 message: "This tab has messages that may not be saved to chat history.\nClose tab anyway?".to_string(),
@@ -390,28 +454,29 @@ impl Chz {
     }
 
     async fn force_close_tab(&mut self, index: usize) -> Result<()> {
-        if index >= self.tabs.len() {
+        let Some(model_name) = self.active_model.clone() else {
             return Ok(());
-        }
-        let removed = self.tabs.remove(index);
-        let path = self.temp_history_path(&removed.context_session_id);
-        if let Ok(json) = serde_json::to_string_pretty(&removed.messages) {
-            let _ = fs::write(path, json);
-        }
-        let _ = removed.delete_tab(&self.client).await;
+        };
 
-        if self.tabs.is_empty() {
-            self.current_tab = 0;
-            if self.active_model.is_some() {
-                self.open_no_tabs_selector();
-            } else {
-                self.open_model_selector().await?;
+        let removed = self
+            .sessions
+            .get_mut(&model_name)
+            .and_then(|mut s| s.remove_tab(index));
+
+        if let Some(removed_tab) = removed {
+            let path = self.temp_history_path(&removed_tab.context_session_id);
+            if let Ok(json) = serde_json::to_string_pretty(&removed_tab.messages) {
+                let _ = fs::write(path, json);
             }
+            let _ = removed_tab.delete_tab(&self.client).await;
+        }
+
+        if let Some(next_idx) = self.active_session_current_tab_idx() {
+            self.switch_to_tab(next_idx).await?;
+        } else if self.active_model.is_some() {
+            self.open_no_tabs_selector();
         } else {
-            if self.current_tab >= self.tabs.len() {
-                self.current_tab = self.tabs.len() - 1;
-            }
-            self.switch_to_tab(self.current_tab).await?;
+            self.open_model_selector().await?;
         }
         Ok(())
     }
@@ -459,13 +524,12 @@ impl Chz {
         }
     }
 
-    fn record_assistant_reply(&mut self, tab_idx: usize, reply: String) {
-        let history_snapshot = if let Some(t) = self.tabs.get_mut(tab_idx) {
+    fn record_assistant_reply(&mut self, model_name: &str, tab_idx: usize, reply: String) {
+        let history_snapshot = self.sessions.get_mut(model_name).and_then(|mut s| {
+            let t = s.tabs.get_mut(tab_idx)?;
             t.push_assistant_reply(reply);
             Some((t.context_session_id.clone(), t.messages.clone()))
-        } else {
-            None
-        };
+        });
 
         if let Some((ctx_id, msgs)) = history_snapshot {
             let path = self.temp_history_path(&ctx_id);
@@ -475,24 +539,99 @@ impl Chz {
         }
     }
 
+    fn approval_decision_for(
+        &self,
+        model_name: &str,
+        tab_idx: usize,
+        message: &str,
+    ) -> ApprovalDecision {
+        self.sessions
+            .get(model_name)
+            .and_then(|s| {
+                s.tabs
+                    .get(tab_idx)
+                    .map(|tab| (self.approval_callback)(tab, message))
+            })
+            .unwrap_or(ApprovalDecision::AutoReject)
+    }
+
+    async fn process_event_loop(
+        &mut self,
+        model_name: &str,
+        tab_idx: usize,
+        mut event: ReceivedEvent,
+        pending_prompt: Option<String>,
+    ) -> Result<()> {
+        loop {
+            match event {
+                ReceivedEvent::Regular(types_val) => {
+                    let reply = Self::decode_reply(types_val)?;
+                    self.record_assistant_reply(model_name, tab_idx, reply);
+                    break;
+                }
+                ReceivedEvent::Stream(stream_id) => {
+                    let types_val = self.client.convert_stream_to_regular(stream_id).await?;
+                    let reply = Self::decode_reply(types_val)?;
+                    self.record_assistant_reply(model_name, tab_idx, reply);
+                    break;
+                }
+                ReceivedEvent::Approval { id, message } => {
+                    match self.approval_decision_for(model_name, tab_idx, &message) {
+                        ApprovalDecision::AutoApprove => {
+                            self.client.approve(id).await?;
+                            event = self.client.receive_event(id).await?;
+                        }
+                        ApprovalDecision::AutoReject => {
+                            self.client.reject(id).await?;
+                            self.status_line =
+                                "ASK mode: approval request auto-rejected.".to_string();
+                            event = self.client.receive_event(id).await?;
+                        }
+                        ApprovalDecision::PromptUser(popup_msg) => {
+                            self.popup = Some(PopupState::Approval {
+                                title: " Approval Required ".to_string(),
+                                message: popup_msg,
+                                pending_prompt,
+                                approval_id: Some(id),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn submit_prompt(&mut self, prompt_text: String) -> Result<()> {
         let trimmed = prompt_text.trim().to_string();
         if trimmed.is_empty() || self.is_loading {
             return Ok(());
         }
 
-        let tab_idx = self.current_tab;
-        if self.tabs.get(tab_idx).is_none() {
+        let Some(model_name) = self.active_model.clone() else {
             return Ok(());
-        }
+        };
+        let Some(tab_idx) = self.active_session_current_tab_idx() else {
+            return Ok(());
+        };
 
-        if let Some(tab) = self.tabs.get_mut(tab_idx) {
-            tab.load_tab(&self.client).await?;
+        let switch_ids = self.sessions.get_mut(&model_name).and_then(|mut s| {
+            let tab = s.tabs.get_mut(tab_idx)?;
+            let ids = (tab.model_session_id.clone(), tab.context_session_id.clone());
             tab.messages.push(ChatMessage {
                 role: "user".to_string(),
                 message: prompt_text.clone(),
             });
             tab.dirty = true;
+            Some(ids)
+        });
+
+        if let Some((model_session_id, context_session_id)) = switch_ids {
+            self.client.model_switch(model_session_id).await?;
+            self.client.context_switch(context_session_id).await?;
+        } else {
+            return Ok(());
         }
 
         let prompt = Prompt {
@@ -510,92 +649,20 @@ impl Chz {
             .await;
         self.is_loading = false;
 
-        let mut event = first_event?;
-
-        loop {
-            match event {
-                ReceivedEvent::Regular(types_val) => {
-                    let reply = Self::decode_reply(types_val)?;
-                    self.record_assistant_reply(tab_idx, reply);
-                    break;
-                }
-                ReceivedEvent::Stream(stream_id) => {
-                    let types_val = self.client.convert_stream_to_regular(stream_id).await?;
-                    let reply = Self::decode_reply(types_val)?;
-                    self.record_assistant_reply(tab_idx, reply);
-                    break;
-                }
-                ReceivedEvent::Approval { id, message } => {
-                    let callback_result = self
-                        .tabs
-                        .get(tab_idx)
-                        .and_then(|tab| (self.approval_callback)(tab, &message));
-
-                    match callback_result {
-                        Some(popup_msg) => {
-                            self.popup = Some(PopupState::Approval {
-                                title: " Approval Required ".to_string(),
-                                message: popup_msg,
-                                pending_prompt: Some(trimmed),
-                                approval_id: Some(id),
-                            });
-                            break;
-                        }
-                        None => {
-                            self.client.approve(id).await?;
-                            event = self.client.receive_event(id).await?;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
+        self.process_event_loop(&model_name, tab_idx, first_event?, Some(trimmed))
+            .await
     }
 
     async fn continue_after_approval(&mut self, approval_id: u64) -> Result<()> {
-        let tab_idx = self.current_tab;
-        let mut event = self.client.receive_event(approval_id).await?;
-
-        loop {
-            match event {
-                ReceivedEvent::Regular(types_val) => {
-                    let reply = Self::decode_reply(types_val)?;
-                    self.record_assistant_reply(tab_idx, reply);
-                    break;
-                }
-                ReceivedEvent::Stream(stream_id) => {
-                    let types_val = self.client.convert_stream_to_regular(stream_id).await?;
-                    let reply = Self::decode_reply(types_val)?;
-                    self.record_assistant_reply(tab_idx, reply);
-                    break;
-                }
-                ReceivedEvent::Approval { id, message } => {
-                    let callback_result = self
-                        .tabs
-                        .get(tab_idx)
-                        .and_then(|tab| (self.approval_callback)(tab, &message));
-
-                    match callback_result {
-                        Some(popup_msg) => {
-                            self.popup = Some(PopupState::Approval {
-                                title: " Approval Required ".to_string(),
-                                message: popup_msg,
-                                pending_prompt: None,
-                                approval_id: Some(id),
-                            });
-                            break;
-                        }
-                        None => {
-                            self.client.approve(id).await?;
-                            event = self.client.receive_event(id).await?;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
+        let Some(model_name) = self.active_model.clone() else {
+            return Ok(());
+        };
+        let Some(tab_idx) = self.active_session_current_tab_idx() else {
+            return Ok(());
+        };
+        let event = self.client.receive_event(approval_id).await?;
+        self.process_event_loop(&model_name, tab_idx, event, None)
+            .await
     }
 
     pub async fn handle_key_event(&mut self, key: KeyEvent) -> Result<bool> {
@@ -615,7 +682,7 @@ impl Chz {
                         }
                     }
                     KeyCode::Esc => {
-                        if !self.tabs.is_empty() {
+                        if self.active_session_has_tabs() {
                             self.mode = AppMode::CommandMode;
                         } else if self.active_model.is_some() {
                             self.open_no_tabs_selector();
@@ -630,7 +697,8 @@ impl Chz {
 
             AppMode::CommandMode => match (key.modifiers, key.code) {
                 (_, KeyCode::Char('q')) => {
-                    if self.tabs.iter().any(|t| t.dirty && !t.messages.is_empty()) {
+                    let any_dirty = self.sessions.iter().any(|s| s.has_dirty_tabs());
+                    if any_dirty {
                         self.popup = Some(PopupState::Warning {
                             title: " Unsaved Tabs ".to_string(),
                             message: "One or more tabs have unsaved messages.\nQuit anyway?"
@@ -642,7 +710,7 @@ impl Chz {
                     return Ok(true);
                 }
                 (_, KeyCode::Char('i')) | (_, KeyCode::Enter) => {
-                    if !self.tabs.is_empty() {
+                    if self.active_session_has_tabs() {
                         self.mode = AppMode::ChattingMode;
                         self.status_line =
                             "CHAT | Enter: send | Alt+Enter: newline | Esc: CommandMode"
@@ -677,34 +745,53 @@ impl Chz {
                     );
                 }
                 (_, KeyCode::Char('w')) => {
-                    if !self.tabs.is_empty() {
-                        let idx = self.current_tab;
+                    if let Some(idx) = self.active_session_current_tab_idx() {
                         self.request_close_tab(idx).await?;
                     }
                 }
                 (_, KeyCode::Tab) | (_, KeyCode::Right) => {
-                    if !self.tabs.is_empty() {
-                        let next = (self.current_tab + 1) % self.tabs.len();
-                        self.switch_to_tab(next).await?;
+                    if let Some(model_name) = self.active_model.clone() {
+                        let next = self.sessions.get(&model_name).and_then(|s| {
+                            if s.tabs.is_empty() {
+                                None
+                            } else {
+                                Some((s.current_tab + 1) % s.tabs.len())
+                            }
+                        });
+                        if let Some(next_idx) = next {
+                            self.switch_to_tab(next_idx).await?;
+                        }
                     }
                 }
                 (_, KeyCode::BackTab) | (_, KeyCode::Left) => {
-                    if !self.tabs.is_empty() {
-                        let prev = if self.current_tab == 0 {
-                            self.tabs.len() - 1
-                        } else {
-                            self.current_tab - 1
-                        };
-                        self.switch_to_tab(prev).await?;
+                    if let Some(model_name) = self.active_model.clone() {
+                        let prev = self.sessions.get(&model_name).and_then(|s| {
+                            if s.tabs.is_empty() {
+                                None
+                            } else if s.current_tab == 0 {
+                                Some(s.tabs.len() - 1)
+                            } else {
+                                Some(s.current_tab - 1)
+                            }
+                        });
+                        if let Some(prev_idx) = prev {
+                            self.switch_to_tab(prev_idx).await?;
+                        }
                     }
                 }
                 (_, KeyCode::Up) => {
-                    if let Some(tab) = self.current_tab_mut() {
+                    if let Some(model_name) = self.active_model.as_deref()
+                        && let Some(mut session) = self.sessions.get_mut(model_name)
+                        && let Some(tab) = session.current_tab_mut()
+                    {
                         tab.scroll_offset = tab.scroll_offset.saturating_sub(3);
                     }
                 }
                 (_, KeyCode::Down) => {
-                    if let Some(tab) = self.current_tab_mut() {
+                    if let Some(model_name) = self.active_model.as_deref()
+                        && let Some(mut session) = self.sessions.get_mut(model_name)
+                        && let Some(tab) = session.current_tab_mut()
+                    {
                         tab.scroll_offset = tab.scroll_offset.saturating_add(3);
                     }
                 }
@@ -731,12 +818,18 @@ impl Chz {
                     self.status_line = self.config.status_line.clone();
                 }
                 (_, KeyCode::PageUp) => {
-                    if let Some(tab) = self.current_tab_mut() {
+                    if let Some(model_name) = self.active_model.as_deref()
+                        && let Some(mut session) = self.sessions.get_mut(model_name)
+                        && let Some(tab) = session.current_tab_mut()
+                    {
                         tab.scroll_offset = tab.scroll_offset.saturating_sub(8);
                     }
                 }
                 (_, KeyCode::PageDown) => {
-                    if let Some(tab) = self.current_tab_mut() {
+                    if let Some(model_name) = self.active_model.as_deref()
+                        && let Some(mut session) = self.sessions.get_mut(model_name)
+                        && let Some(tab) = session.current_tab_mut()
+                    {
                         tab.scroll_offset = tab.scroll_offset.saturating_add(8);
                     }
                 }
@@ -756,6 +849,7 @@ impl Chz {
                     self.open_model_selector().await?;
                 } else {
                     self.client.model_switch(&choice).await?;
+                    self.ensure_session_entry(&choice);
                     self.active_model = Some(choice.clone());
                     self.open_tab_mode_selector(Some(choice));
                 }
@@ -786,7 +880,10 @@ impl Chz {
                     .unwrap_or(&choice)
                     .to_string();
                 let meta = self.client.get_and_load_chat(&chat_id).await?;
-                if let Some(tab) = self.current_tab_mut() {
+                if let Some(model_name) = self.active_model.as_deref()
+                    && let Some(mut session) = self.sessions.get_mut(model_name)
+                    && let Some(tab) = session.current_tab_mut()
+                {
                     tab.messages = meta.messages;
                     tab.dirty = false;
                 }
@@ -807,6 +904,7 @@ impl Chz {
                     self.open_tab_mode_selector(self.active_model.clone());
                 } else if choice.starts_with("Delete Model Session") {
                     if let Some(session_name) = self.active_model.take() {
+                        self.sessions.remove(&session_name);
                         let _ = self.client.model_unload(session_name).await;
                     }
                     self.open_model_selector().await?;
@@ -948,47 +1046,58 @@ impl Chz {
                     ])
                     .split(area);
 
-                let tab_titles: Vec<Line> = if self.tabs.is_empty() {
-                    vec![Line::from(" (no tabs) ")]
-                } else {
-                    self.tabs
-                        .iter()
-                        .map(|t| {
-                            let dirty_mark = if t.dirty { "*" } else { "" };
-                            Line::from(format!(" {}{} ", t.title(), dirty_mark))
-                        })
-                        .collect()
-                };
-                let selected_tab = if self.tabs.is_empty() {
-                    0
-                } else {
-                    self.current_tab
-                };
+                let (tab_titles, selected_tab, history_text, scroll) = self
+                    .active_model
+                    .as_deref()
+                    .and_then(|name| self.sessions.get(name))
+                    .map(|session| {
+                        let titles: Vec<Line> = if session.tabs.is_empty() {
+                            vec![Line::from(" (no tabs) ")]
+                        } else {
+                            session
+                                .tabs
+                                .iter()
+                                .map(|t| {
+                                    let dirty_mark = if t.dirty { "*" } else { "" };
+                                    Line::from(format!(" {}{} ", t.title(), dirty_mark))
+                                })
+                                .collect()
+                        };
+                        let selected = if session.tabs.is_empty() {
+                            0
+                        } else {
+                            session.current_tab
+                        };
+                        let (text, scroll) = if let Some(tab) = session.current_tab_ref() {
+                            let mut out = String::new();
+                            for msg in &tab.messages {
+                                out.push_str(&format!("[{}]: {}\n\n", msg.role, msg.message));
+                            }
+                            (out, tab.scroll_offset)
+                        } else {
+                            (
+                                "No active tab. Press 'n' in CommandMode to create a tab."
+                                    .to_string(),
+                                0,
+                            )
+                        };
+                        (titles, selected, text, scroll)
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            vec![Line::from(" (no tabs) ")],
+                            0,
+                            "No active tab. Press 'n' in CommandMode to create a tab.".to_string(),
+                            0,
+                        )
+                    });
 
                 let app_mode_str = match self.mode {
                     AppMode::CommandMode => "CommandMode",
                     AppMode::ChattingMode => "ChattingMode",
                     AppMode::Selector(..) => "Selector",
                 };
-
-                let (history_text, block_title, scroll) =
-                    if let Some(tab) = self.tabs.get(self.current_tab) {
-                        let mut out = String::new();
-                        for msg in &tab.messages {
-                            out.push_str(&format!("[{}]: {}\n\n", msg.role, msg.message));
-                        }
-                        (
-                            out,
-                            format!(" Read | {app_mode_str} | {} ", self.status_line),
-                            tab.scroll_offset,
-                        )
-                    } else {
-                        (
-                            "No active tab. Press 'n' in CommandMode to create a tab.".to_string(),
-                            format!(" Read | {app_mode_str} | {} ", self.status_line),
-                            0,
-                        )
-                    };
+                let block_title = format!(" Read | {app_mode_str} | {} ", self.status_line);
 
                 let textarea_border_color = match self.mode {
                     AppMode::ChattingMode => Color::Yellow,

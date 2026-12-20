@@ -1,5 +1,6 @@
 pub mod app;
 pub mod selector;
+pub mod session;
 pub mod tab;
 
 use anyhow::Result;

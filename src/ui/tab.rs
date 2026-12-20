@@ -1,3 +1,4 @@
+use crate::config::ChzConfig;
 use chryzantema_error::ClientError;
 use chryzantema_hdk::{Client, InferenceExt};
 use chryzantema_proto::{ChatMessage, ModelContext};
@@ -7,6 +8,13 @@ pub enum Mode {
     Ask,
     Build,
     Yolo,
+}
+
+#[derive(Debug, Clone)]
+pub enum ApprovalDecision {
+    AutoApprove,
+    AutoReject,
+    PromptUser(String),
 }
 
 impl Mode {
@@ -20,14 +28,47 @@ impl Mode {
 
     pub fn description(&self) -> &'static str {
         match self {
-            Mode::Ask => "No write/execute tools; user-approved config only",
-            Mode::Build => "Writes & execution allowed; approval callback required",
-            Mode::Yolo => "All tools enabled; auto-approval with no limit",
+            Mode::Ask => "ask_mode_toolkit only; auto-reject approval requests",
+            Mode::Build => "Model context allow_tools; prompt user on approval requests",
+            Mode::Yolo => "Allow + ask tools enabled; auto-approve approval requests",
         }
     }
 
-    pub fn auto_approve(&self) -> bool {
-        matches!(self, Mode::Yolo)
+    /// Transforms a base `ModelContext` according to the tab's `Mode` and `ChzConfig`.
+    pub fn apply_to_context(&self, mut ctx: ModelContext, config: &ChzConfig) -> ModelContext {
+        match self {
+            Mode::Ask => {
+                ctx.tool_settings.allow_tools = config.ask_mode_toolkit.clone();
+                ctx.tool_settings.ask_tools = None;
+            }
+            Mode::Build => {
+                // Keep allow_tools / ask_tools as defined in the model context.
+            }
+            Mode::Yolo => {
+                if let (Some(ask_tools), Some(allow_tools)) = (
+                    ctx.tool_settings.ask_tools.as_mut(),
+                    ctx.tool_settings.allow_tools.as_mut(),
+                ) {
+                    for tool in ask_tools.drain(..) {
+                        if !allow_tools.contains(&tool) {
+                            allow_tools.push(tool);
+                        }
+                    }
+                }
+            }
+        }
+        ctx
+    }
+
+    pub fn approval_decision(&self, action_desc: &str) -> ApprovalDecision {
+        match self {
+            Mode::Ask => ApprovalDecision::AutoReject,
+            Mode::Yolo => ApprovalDecision::AutoApprove,
+            Mode::Build => ApprovalDecision::PromptUser(format!(
+                "Tab mode [{}] requests approval for:\n{action_desc}",
+                self.label()
+            )),
+        }
     }
 }
 
@@ -43,14 +84,6 @@ pub struct ChzTab {
 }
 
 impl ChzTab {
-    pub async fn load_tab(&self, client: &Client) -> Result<(), ClientError> {
-        client.model_switch(self.model_session_id.clone()).await?;
-        client
-            .context_switch(self.context_session_id.clone())
-            .await?;
-        Ok(())
-    }
-
     pub async fn create_tab(
         client: &Client,
         model_session_id: String,

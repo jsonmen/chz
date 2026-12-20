@@ -8,10 +8,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    chryzantema = {
-      url = "git+ssh://git@github.com/jsonmen/chryzantema.git?rev=7f88eebbff6bbf9503e0aa5f5f457a1d49698595";
-      flake = false;
-    };
   };
 
   outputs =
@@ -20,7 +16,6 @@
       nixpkgs,
       flake-utils,
       rust-overlay,
-      chryzantema,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -52,10 +47,6 @@
             pname = cargoToml.package.name;
             version = cargoToml.package.version;
             src = ./.;
-
-            postUnpack = ''
-              cp -r --no-preserve=mode,ownership ${chryzantema} "$NIX_BUILD_TOP/chryzantema"
-            '';
 
             cargoLock = {
               lockFile = ./Cargo.lock;
