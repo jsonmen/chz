@@ -21,13 +21,17 @@
 
 ```bash
 # One-shot stateless query (prints response to stdout, prompts if approval is required)
-chz ask "Summarize this diff" --model <model>
+chz ask "Search for some good cake recipes" --model <model>
+
+# Open the stateful TUI 
+chz chat
 
 # Open the TUI without a pre-selected prompt
 chz ask --model <model>
 
 # Open the stateful TUI chat interface
 chz chat --model <model> --chat <chat_id>
+
 
 ```
 
@@ -71,14 +75,14 @@ On startup, `chz` connects to the `chryzantema` socket, checks for `model_manage
 The quickest install is the prebuilt binary (~10 MiB):
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/jsonmen/chz/main/install.sh](https://raw.githubusercontent.com/jsonmen/chz/main/install.sh) | sh
+curl -fsSL https://raw.githubusercontent.com/jsonmen/chz/main/install.sh | sh
 
 ```
 
 Custom install directory:
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/jsonmen/chz/main/install.sh](https://raw.githubusercontent.com/jsonmen/chz/main/install.sh) | sh -s -- --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/jsonmen/chz/main/install.sh | sh -s -- --dir /usr/local/bin
 
 ```
 
@@ -116,7 +120,7 @@ nix run github:jsonmen/chz
 1. **Clone the repository:**
 
 ```bash
-git clone [https://github.com/jsonmen/chz.git](https://github.com/jsonmen/chz.git)
+git clone https://github.com/jsonmen/chz.git
 cd chz
 ```
 
