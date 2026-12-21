@@ -24,10 +24,10 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           ARCHIVE="dist/chz-${TAG}-x86_64-linux.tar.gz"
           tar -C result/bin -czf "$ARCHIVE" chz
-          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          (cd dist && sha256sum "$(basename "$ARCHIVE")" > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
-      - uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
