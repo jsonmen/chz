@@ -127,7 +127,9 @@ elif curl -fsSL "${BASE_URL}/${ASSET}.sha256" -o "${TMP_DIR}/${ASSET}.sha256" 2>
 fi
 
 mkdir -p "$INSTALL_DIR"
-tar -xzf "${TMP_DIR}/${ASSET}" -C "$INSTALL_DIR"
+tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
+chmod +x "${TMP_DIR}/chz"
+mv -f "${TMP_DIR}/chz" "${INSTALL_DIR}/chz"
 
 if [ -f "${INSTALL_DIR}/chz" ]; then
   chmod +x "${INSTALL_DIR}/chz"
