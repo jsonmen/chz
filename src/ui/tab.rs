@@ -79,6 +79,8 @@ pub struct ChzTab {
     pub backend: String,
     pub chat_mode: bool,
     pub mode: Mode,
+    pub supported_reasoning_efforts: Vec<String>,
+    pub reasoning_effort: usize,
     pub scroll_offset: u16,
     pub dirty: bool,
 }
@@ -90,10 +92,16 @@ impl ChzTab {
         chat_mode: bool,
         mode: Mode,
         context: Option<ModelContext>,
+        supported_reasoning_efforts: Option<Vec<String>>,
     ) -> Result<Self, ClientError> {
         client.model_switch(model_session_id.clone()).await?;
         let context_id = client.context_create_and_switch(context).await?;
         client.chat_mode_set(chat_mode).await?;
+
+        let supported_reasoning_efforts = match supported_reasoning_efforts {
+            Some(efforts) if !efforts.is_empty() => efforts,
+            _ => vec!["none".to_string()],
+        };
 
         Ok(Self {
             messages: Vec::new(),
@@ -103,8 +111,24 @@ impl ChzTab {
             scroll_offset: 0,
             chat_mode,
             mode,
+            supported_reasoning_efforts,
+            reasoning_effort: 0,
             dirty: false,
         })
+    }
+
+    pub fn current_reasoning_effort(&self) -> String {
+        self.supported_reasoning_efforts
+            .get(self.reasoning_effort)
+            .cloned()
+            .unwrap_or_else(|| "none".to_string())
+    }
+
+    pub fn cycle_reasoning_effort(&mut self) {
+        if !self.supported_reasoning_efforts.is_empty() {
+            self.reasoning_effort =
+                (self.reasoning_effort + 1) % self.supported_reasoning_efforts.len();
+        }
     }
 
     pub async fn delete_tab(self, client: &Client) -> Result<(), ClientError> {
@@ -123,12 +147,13 @@ impl ChzTab {
 
     pub fn title(&self) -> String {
         format!(
-            "[{}] {} ({}) Backend: {} Chat Mode: {}",
+            "[{}] {} ({}) Backend: {} Chat Mode: {} Effort: {}",
             self.mode.label(),
             self.model_session_id,
             self.context_session_id,
             self.backend,
             self.chat_mode,
+            self.current_reasoning_effort(),
         )
     }
 }

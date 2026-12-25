@@ -4,7 +4,9 @@ use crate::ui::session::ModelSession;
 use crate::ui::tab::{ApprovalDecision, ChzTab, Mode};
 use anyhow::Result;
 use chryzantema_hdk::{ChatManagerExt, Client, InferenceExt, ModelManagerExt, ReceivedEvent};
-use chryzantema_proto::{ChatEntry, ChatMessage, ChatMetadata, ModelContext, Prompt, ToolSettings};
+use chryzantema_proto::{
+    ChatEntry, ChatMessage, ChatMetadata, ModelContext, ModelParameters, Prompt, ToolSettings,
+};
 use chryzantema_types::Types;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dashmap::DashMap;
@@ -172,13 +174,30 @@ impl Chz {
             })
     }
 
-    fn ensure_session_entry(&self, session_name: &str) {
+    async fn ensure_session_entry(&self, session_name: &str) -> Result<()> {
         if !self.sessions.contains_key(session_name) {
+            // -- is default session delimiter
+            let model_name = match session_name.split("--").next() {
+                Some(name) => Ok(name),
+                None => Err(anyhow::anyhow!("session name is an empty string")),
+            }?;
+            let meta = self.client.get_model(model_name).await?;
+            let supported_reasoning_efforts = match meta.params.clone() {
+                ModelParameters::HuggingFace { .. } => Err(anyhow::anyhow!(
+                    "HuggingFace model should first be converted to LlamaCpp before it can be loaded."
+                )),
+                ModelParameters::LlamaCpp { .. } => Ok(None),
+                ModelParameters::OpenAiApi { params, .. } => {
+                    Ok(Some(params.supported_reasoning_efforts))
+                }
+            }?;
+
             self.sessions.insert(
                 session_name.to_string(),
-                ModelSession::new(ModelContext::default()),
+                ModelSession::new(meta.get_default_context(), supported_reasoning_efforts),
             );
         }
+        Ok(())
     }
 
     fn growable_input_height(&self, available_width: u16) -> u16 {
@@ -268,7 +287,17 @@ impl Chz {
         }
 
         let payload = Types::Value(serde_json::to_value(&meta)?);
-        let model_context = meta.clone().get_default_context();
+        let supported_reasoning_efforts = match meta.params.clone() {
+            ModelParameters::HuggingFace { .. } => Err(anyhow::anyhow!(
+                "HuggingFace model should first be converted to LlamaCpp before it can be loaded."
+            )),
+            ModelParameters::LlamaCpp { .. } => Ok(None),
+            ModelParameters::OpenAiApi { params, .. } => {
+                Ok(Some(params.supported_reasoning_efforts))
+            }
+        }?;
+
+        let model_context = meta.get_default_context();
 
         let resp = match self
             .client
@@ -284,8 +313,10 @@ impl Chz {
             other => return Err(anyhow::anyhow!("Unexpected model_load response: {other:?}")),
         };
 
-        self.sessions
-            .insert(session_name.clone(), ModelSession::new(model_context));
+        self.sessions.insert(
+            session_name.clone(),
+            ModelSession::new(model_context, supported_reasoning_efforts),
+        );
         self.active_model = Some(session_name.clone());
         Ok(session_name)
     }
@@ -375,7 +406,7 @@ impl Chz {
             }
         };
 
-        self.ensure_session_entry(&session_id);
+        self.ensure_session_entry(&session_id).await?;
 
         let base_context = context.unwrap_or_else(|| {
             self.sessions
@@ -384,6 +415,10 @@ impl Chz {
                 .unwrap_or_default()
         });
         let effective_context = mode.apply_to_context(base_context, &self.config);
+        let supported_efforts = self
+            .sessions
+            .get(&session_id)
+            .map(|s| s.supported_reasoning_efforts.clone());
 
         let tab = ChzTab::create_tab(
             &self.client,
@@ -391,6 +426,7 @@ impl Chz {
             self.is_chat_mode,
             mode,
             Some(effective_context),
+            supported_efforts,
         )
         .await?;
 
@@ -618,16 +654,21 @@ impl Chz {
 
         let switch_ids = self.sessions.get_mut(&model_name).and_then(|mut s| {
             let tab = s.tabs.get_mut(tab_idx)?;
-            let ids = (tab.model_session_id.clone(), tab.context_session_id.clone());
             tab.messages.push(ChatMessage {
                 role: "user".to_string(),
                 message: prompt_text.clone(),
             });
             tab.dirty = true;
+            let ids = (
+                tab.model_session_id.clone(),
+                tab.context_session_id.clone(),
+                tab.current_reasoning_effort(),
+            );
             Some(ids)
         });
-
-        if let Some((model_session_id, context_session_id)) = switch_ids {
+        let reasoning_effort;
+        if let Some((model_session_id, context_session_id, effort)) = switch_ids {
+            reasoning_effort = effort;
             self.client.model_switch(model_session_id).await?;
             self.client.context_switch(context_session_id).await?;
         } else {
@@ -637,6 +678,7 @@ impl Chz {
         let prompt = Prompt {
             role: "user".to_string(),
             message: trimmed.clone(),
+            reasoning_effort,
             stream: false,
         };
         let payload = Types::Value(serde_json::to_value(&prompt)?);
@@ -749,6 +791,14 @@ impl Chz {
                         self.request_close_tab(idx).await?;
                     }
                 }
+                (_, KeyCode::Char('r')) => {
+                    if let Some(model_name) = self.active_model.clone()
+                        && let Some(mut s) = self.sessions.get_mut(&model_name)
+                        && let Some(tab) = s.current_tab_mut()
+                    {
+                        tab.cycle_reasoning_effort();
+                    }
+                }
                 (_, KeyCode::Tab) | (_, KeyCode::Right) => {
                     if let Some(model_name) = self.active_model.clone() {
                         let next = self.sessions.get(&model_name).and_then(|s| {
@@ -849,7 +899,7 @@ impl Chz {
                     self.open_model_selector().await?;
                 } else {
                     self.client.model_switch(&choice).await?;
-                    self.ensure_session_entry(&choice);
+                    self.ensure_session_entry(&choice).await?;
                     self.active_model = Some(choice.clone());
                     self.open_tab_mode_selector(Some(choice));
                 }

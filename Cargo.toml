@@ -9,11 +9,11 @@ tokio = { version = "1.49.0", features = ["full"] }
 anyhow = "1.0.101"
 ratatui = "0.29.0"
 
-chryzantema-proto = { version = "0.5.0", features = ["prompt", "model-metadata", "chat-metadata", "chat-message"] }
-chryzantema-error = { version = "0.5.0", features = [ "client-error"] }
-chryzantema-hdk = {version = "0.5.0"}
-chryzantema-types = {version = "0.5.0"}
-chryzantema-config = {version = "0.5.0"}
+chryzantema-proto = { version = "0.5.3", features = ["prompt", "model-metadata", "chat-metadata", "chat-message"] }
+chryzantema-error = { version = "0.5.3", features = [ "client-error"] }
+chryzantema-hdk = {version = "0.5.3"}
+chryzantema-types = {version = "0.5.3"}
+chryzantema-config = {version = "0.5.3"}
 
 crossterm = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }

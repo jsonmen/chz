@@ -30,6 +30,8 @@ enum Commands {
         query: Option<String>,
         #[arg(short, long)]
         model: Option<String>,
+        #[arg(short, long)]
+        reasoning_effort: String,
     },
     /// Launch stateful TUI chat with context window retention
     Chat {
@@ -82,7 +84,11 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Ask { query, model } => {
+        Commands::Ask {
+            query,
+            model,
+            reasoning_effort,
+        } => {
             if let Some(question) = query {
                 if let Some(ref m) = model {
                     client.get_and_load_model(m).await?;
@@ -91,6 +97,7 @@ async fn main() -> Result<()> {
                 let payload = chryzantema_proto::Prompt {
                     role: "user".to_string(),
                     message: question,
+                    reasoning_effort,
                     stream: false,
                 };
 

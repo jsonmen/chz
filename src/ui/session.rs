@@ -4,15 +4,24 @@ use chryzantema_proto::ModelContext;
 pub struct ModelSession {
     pub tabs: Vec<ChzTab>,
     pub current_tab: usize,
+    pub supported_reasoning_efforts: Vec<String>,
     pub model_context: ModelContext,
 }
 
 impl ModelSession {
-    pub fn new(model_context: ModelContext) -> Self {
+    pub fn new(
+        model_context: ModelContext,
+        supported_reasoning_efforts: Option<Vec<String>>,
+    ) -> Self {
+        let supported_reasoning_efforts = match supported_reasoning_efforts {
+            Some(efforts) if !efforts.is_empty() => efforts,
+            _ => vec!["none".to_string()],
+        };
         Self {
             tabs: Vec::new(),
             current_tab: 0,
             model_context,
+            supported_reasoning_efforts,
         }
     }
 
